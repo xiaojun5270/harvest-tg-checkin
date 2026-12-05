@@ -1,0 +1,227 @@
+import asyncio
+import secrets
+from dataclasses import dataclass
+from time import monotonic
+
+from telethon import TelegramClient, errors, events, types
+
+from .config import Settings
+
+
+class TelegramUnavailable(Exception):
+    pass
+
+
+class LoginProblem(Exception):
+    pass
+
+
+@dataclass
+class LoginChallenge:
+    id: str
+    phone: str
+    code_hash: str
+    expires: float
+    needs_password: bool = False
+
+
+class Telegram:
+    def __init__(self, settings: Settings):
+        self.client = TelegramClient(
+            str(settings.data_dir / "telegram"),
+            settings.api_id,
+            settings.api_hash,
+            proxy=settings.proxy,
+            timeout=12,
+            connection_retries=1,
+            request_retries=0,
+            flood_sleep_threshold=0,
+        )
+        self.lock = asyncio.Lock()
+        self.challenge: LoginChallenge | None = None
+        self.account: dict | None = None
+        self.active_peers: set[int] = set()
+
+    async def connect(self):
+        if not self.client.is_connected():
+            await asyncio.wait_for(self.client.connect(), 18)
+
+    async def status(self) -> dict:
+        async with self.lock:
+            try:
+                await self.connect()
+                user = await asyncio.wait_for(self.client.get_me(), 10)
+            except (OSError, TimeoutError, errors.RPCError) as error:
+                raise TelegramUnavailable("暂时无法连接 Telegram，请检查容器网络和代理") from error
+            self.account = (
+                {"id": user.id, "username": user.username, "first_name": user.first_name} if user else None
+            )
+            return {"authorized": self.account is not None, "account": self.account}
+
+    async def login_start(self, phone: str) -> dict:
+        async with self.lock:
+            await self.connect()
+            if self.account or await asyncio.wait_for(self.client.is_user_authorized(), 10):
+                raise LoginProblem("已有 Telegram 会话")
+            if self.challenge and monotonic() < self.challenge.expires - 270:
+                raise LoginProblem("请等待 30 秒再申请新的验证码")
+            sent = await asyncio.wait_for(self.client.send_code_request(phone), 20)
+            self.challenge = LoginChallenge(secrets.token_urlsafe(24), phone, sent.phone_code_hash, monotonic() + 300)
+            return {"state": "code_required", "challenge": self.challenge.id}
+
+    def check_challenge(self, identifier: str, password: bool) -> LoginChallenge:
+        current = self.challenge
+        if (
+            current is None or current.expires <= monotonic()
+            or not secrets.compare_digest(current.id.encode(), identifier.encode())
+            or current.needs_password != password
+        ):
+            raise LoginProblem("登录验证已过期或步骤不匹配，请重新发送验证码")
+        return current
+
+    async def login_code(self, identifier: str, code: str) -> dict:
+        async with self.lock:
+            current = self.check_challenge(identifier, password=False)
+            await self.connect()
+            try:
+                user = await asyncio.wait_for(self.client.sign_in(
+                    phone=current.phone, code=code, phone_code_hash=current.code_hash
+                ), 20)
+            except errors.SessionPasswordNeededError:
+                current.needs_password = True
+                return {"state": "password_required", "challenge": current.id}
+            return self.finish_login(user)
+
+    async def login_password(self, identifier: str, password: str) -> dict:
+        async with self.lock:
+            self.check_challenge(identifier, password=True)
+            await self.connect()
+            user = await asyncio.wait_for(self.client.sign_in(password=password), 20)
+            return self.finish_login(user)
+
+    def finish_login(self, user) -> dict:
+        self.account = {"id": user.id, "username": user.username, "first_name": user.first_name}
+        self.challenge = None
+        return {"state": "authorized", "account": self.account}
+
+    async def require_client(self):
+        async with self.lock:
+            if self.account is None:
+                raise TelegramUnavailable("请先授权 Telegram 账号")
+            try:
+                await self.connect()
+            except (OSError, TimeoutError, errors.RPCError) as error:
+                raise TelegramUnavailable("暂时无法连接 Telegram") from error
+        return self.client
+
+    async def discover(self) -> list[dict]:
+        client = await self.require_client()
+        async with asyncio.timeout(20):
+            return [
+                {"username": dialog.entity.username, "name": dialog.name, "peer_id": dialog.entity.id}
+                async for dialog in client.iter_dialogs(limit=200)
+                if isinstance(dialog.entity, types.User) and dialog.entity.bot and dialog.entity.username
+            ]
+
+    async def avatar(self, username: str) -> bytes | None:
+        client = await self.require_client()
+        async with asyncio.timeout(12):
+            entity = await client.get_entity(username)
+            if not isinstance(entity, types.User) or not entity.bot:
+                return None
+            return await client.download_profile_photo(entity, file=bytes, download_big=False)
+
+    async def checkin(self, bot: dict, on_outbound) -> tuple[str, dict]:
+        client = await self.require_client()
+        for attempt in range(bot["retry_count"] + 1):
+            try:
+                entity = await asyncio.wait_for(client.get_entity(bot["username"]), bot["timeout_seconds"])
+                break
+            except (OSError, TimeoutError):
+                if attempt == bot["retry_count"]:
+                    raise
+        if not isinstance(entity, types.User) or not entity.bot:
+            return "failed", {"message": "目标账号不是 Telegram Bot"}
+        if entity.id in self.active_peers:
+            return "failed", {"message": "这个 Telegram 会话已有签到任务"}
+        self.active_peers.add(entity.id)
+        try:
+            return await run_commands(client, entity, bot, on_outbound)
+        finally:
+            self.active_peers.remove(entity.id)
+
+
+def evaluate(text: str, bot: dict) -> str:
+    value = text.casefold()
+    failures = [*bot["failure_keywords"], "签到失败", "未能签到", "操作失败", "check-in failed"]
+    if any(word.casefold() in value for word in failures):
+        return "failed"
+    successes = [
+        *bot["success_keywords"], "签到成功", "已签到", "已经签到", "签到过", "今日已签",
+        "签到完成", "打卡成功", "already checked in", "check-in successful",
+    ]
+    if any(word.casefold() in value for word in successes):
+        return "success"
+    return "unmatched"
+
+
+async def run_commands(client, entity, bot: dict, on_outbound) -> tuple[str, dict]:
+    inbox = asyncio.Queue(maxsize=32)
+    replies = []
+    timeout = bot["timeout_seconds"]
+
+    async def receive(event):
+        if inbox.full():
+            inbox.get_nowait()
+        inbox.put_nowait(event.message)
+
+    async def receive_reply(after: int, edited_since=None):
+        while True:
+            message = await inbox.get()
+            if message.id > after:
+                return message
+            if message.id == after and edited_since and message.edit_date != edited_since.edit_date:
+                return message
+
+    client.add_event_handler(receive, events.NewMessage(chats=entity, incoming=True))
+    client.add_event_handler(receive, events.MessageEdited(chats=entity, incoming=True))
+    try:
+        for command in bot["commands"]:
+            try:
+                async with asyncio.timeout(timeout):
+                    on_outbound()
+                    sent = await client.send_message(entity, command, parse_mode=None)
+                    reply = await receive_reply(sent.id)
+                text = reply.raw_text or ""
+                state = evaluate(text, bot)
+                if bot["press_panel"] and state == "unmatched" and reply.buttons:
+                    words = bot["panel_keywords"] or ["签到"]
+                    button = next((
+                        button for row in reply.buttons for button in row
+                        if isinstance(button.button, (types.KeyboardButton, types.KeyboardButtonCallback))
+                        and any(word.casefold() in button.text.casefold() for word in words)
+                    ), None)
+                    if button is None:
+                        replies.append({"command": command, "response": text, "state": "unmatched"})
+                        break
+                    async with asyncio.timeout(timeout):
+                        clicked = await button.click()
+                        if isinstance(button.button, types.KeyboardButton):
+                            reply = await receive_reply(clicked.id)
+                            text = reply.raw_text or ""
+                        else:
+                            text = getattr(clicked, "message", None) or ""
+                            if evaluate(text, bot) == "unmatched":
+                                reply = await receive_reply(reply.id, edited_since=reply)
+                                text = reply.raw_text or ""
+                    state = evaluate(text, bot)
+                if state == "unmatched" and text and not bot["success_keywords"] and not reply.buttons:
+                    state = "success"
+                replies.append({"command": command, "response": text, "state": state})
+                if state != "success":
+                    break
+            except TimeoutError:
+                return "uncertain", {"message": "命令可能已发送，等待 Telegram 回复超时", "replies": replies}
+        return replies[-1]["state"], {"replies": replies}
+    finally:
+        client.remove_event_handler(receive)
