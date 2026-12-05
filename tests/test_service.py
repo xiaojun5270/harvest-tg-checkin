@@ -106,7 +106,7 @@ class APITests(unittest.TestCase):
                     self.assertEqual(api.get("/docs", follow_redirects=False).headers["location"], "/")
                     self.assertIn("Swagger UI", api.get("/api-docs").text)
                     version = api.get("/version")
-                    self.assertEqual(version.json(), {"version": "0.2.1", "revision": "c7eaa2c"})
+                    self.assertEqual(version.json(), {"version": "0.2.2", "revision": "c7eaa2c"})
                     self.assertEqual(version.headers["cache-control"], "no-store")
 
     def test_auth_and_queue(self):
@@ -188,6 +188,47 @@ class LoginTests(unittest.IsolatedAsyncioTestCase):
             self.assertGreater(error.exception.retry_after, 0)
             self.assertLessEqual(error.exception.retry_after, 120)
         self.assertEqual(self.client._sender.send.await_count, 1)
+
+
+class DiscoveryTests(unittest.IsolatedAsyncioTestCase):
+    async def test_discovers_older_archived_bots_and_active_usernames(self):
+        class Client:
+            async def iter_dialogs(self, *, limit, folder):
+                dialogs = [
+                    SimpleNamespace(entity=types.User(id=i), name="联系人")
+                    for i in range(1, 201)
+                ]
+                dialogs.extend([
+                    SimpleNamespace(
+                        entity=types.User(id=201, bot=True, username="older_bot"),
+                        name="较早的 Bot",
+                    ),
+                    SimpleNamespace(
+                        entity=types.User(id=202, bot=True, usernames=[
+                            types.Username("inactive_alias", active=False),
+                            types.Username("archived_bot", active=True),
+                        ]),
+                        name="归档 Bot",
+                    ),
+                ])
+                if folder == 0:
+                    dialogs = dialogs[:-1]
+                for dialog in dialogs[:limit]:
+                    yield dialog
+
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        telegram = Telegram(Settings(
+            "test-only-token", 1, "0" * 32, Path(directory.name), ZoneInfo("Asia/Shanghai")
+        ))
+        self.addAsyncCleanup(telegram.client.disconnect)
+        telegram.require_client = AsyncMock(return_value=Client())
+        bots = await telegram.discover()
+
+        self.assertEqual(bots, [
+            {"username": "older_bot", "name": "较早的 Bot", "peer_id": 201},
+            {"username": "archived_bot", "name": "归档 Bot", "peer_id": 202},
+        ])
 
 
 class ReplyTests(unittest.IsolatedAsyncioTestCase):

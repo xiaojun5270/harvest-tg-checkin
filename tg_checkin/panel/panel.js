@@ -235,14 +235,14 @@ function closeDiscovery() {
 byId("discover-bots").addEventListener("click", () => action(byId("discover-bots"), "bot-message", async () => {
   closeEditor();
   closeDiscovery();
-  message("bot-message", "正在读取 Telegram 最近会话…");
+  message("bot-message", "正在读取 Telegram 会话及归档…");
   const [discovered, configured] = await Promise.all([
     request("/api/v1/telegram/bots"),
     request("/api/v1/bots"),
   ]);
   const excluded = new Set(configured.map((bot) => bot.username.toLowerCase()));
   const list = byId("discovered-bots");
-  list.replaceChildren(element("legend", "Telegram 最近会话"));
+  list.replaceChildren(element("legend", "Telegram 会话（含归档）"));
   let count = 0;
   for (const bot of discovered) {
     const username = bot.username.toLowerCase();
@@ -261,7 +261,7 @@ byId("discover-bots").addEventListener("click", () => action(byId("discover-bots
     byId("discover-form").hidden = false;
     message("bot-message", "已找到 " + count + " 个可添加的 Bot。");
   } else {
-    message("bot-message", "最近会话中没有可添加的 Bot。可以先在 Telegram 打开目标 Bot 的会话。");
+    message("bot-message", "当前会话中没有可添加的 Bot。可以先在 Telegram 打开目标 Bot 的会话。");
   }
 }));
 byId("close-discovery").addEventListener("click", closeDiscovery);

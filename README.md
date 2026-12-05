@@ -8,16 +8,17 @@
 2. 填写 `TG_API_ID`、`TG_API_HASH` 和至少 32 个字符的随机 `TG_SERVICE_TOKEN`。[获取 Telegram 应用凭据](https://my.telegram.org/apps)
 3. 按需设置 `TG_PROXY`（容器可访问的 HTTP CONNECT 或 SOCKS5 地址）、`TG_TIMEZONE`（默认 `Asia/Shanghai`）和 `TG_WECOM_WEBHOOK`。
 
-Docker Hub 镜像为 `xiaojun5270/tg-checkin:latest`。镜像发布后，使用 `docker compose up -d` 启动。也可以从源码构建并启动。
+从源码安装或更新时，在 Git 克隆得到的目录中执行下列命令。脚本会拉取当前分支、重建本地镜像，并沿用 `.env` 和数据卷启动服务。
 
 ```sh
-docker build --build-arg TG_BUILD_REVISION="$(git rev-parse --short HEAD)" -t xiaojun5270/tg-checkin:latest .
-docker compose up -d --pull never
+sh update.sh
 ```
+
+Docker Hub 镜像 `xiaojun5270/tg-checkin:latest` 发布后，镜像部署使用 `docker compose up -d --pull always tg-checkin` 安装和更新。
 
 ## 授权与使用
 
-打开 `http://127.0.0.1:8787/`，输入 `TG_SERVICE_TOKEN`。按页面提示完成 Telegram 授权，即可从最近会话自动识别 Bot、设置签到时间并查看记录。页首显示版本和构建提交。
+打开 `http://127.0.0.1:8787/`，输入 `TG_SERVICE_TOKEN`。按页面提示完成 Telegram 授权，即可从会话列表（含归档）自动识别 Bot、设置签到时间并查看记录。页首显示版本和构建提交。
 
 `/docs` 会打开中文面板。API 调试与 iOS 配置导入入口为 `/api-docs`。`/health` 检查服务状态，`/version` 返回版本和构建提交。
 

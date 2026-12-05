@@ -182,12 +182,19 @@ class Telegram:
 
     async def discover(self) -> list[dict]:
         client = await self.require_client()
-        async with asyncio.timeout(20):
-            return [
-                {"username": dialog.entity.username, "name": dialog.name, "peer_id": dialog.entity.id}
-                async for dialog in client.iter_dialogs(limit=200)
-                if isinstance(dialog.entity, types.User) and dialog.entity.bot and dialog.entity.username
-            ]
+        bots = []
+        async with asyncio.timeout(30):
+            async for dialog in client.iter_dialogs(limit=None, folder=None):
+                user = dialog.entity
+                if not isinstance(user, types.User) or not user.bot:
+                    continue
+                username = user.username or next(
+                    (alias.username for alias in user.usernames or [] if alias.active),
+                    None,
+                )
+                if username:
+                    bots.append({"username": username, "name": dialog.name or username, "peer_id": user.id})
+        return bots
 
     async def avatar(self, username: str) -> bytes | None:
         client = await self.require_client()
