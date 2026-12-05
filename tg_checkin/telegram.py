@@ -65,7 +65,7 @@ class Telegram:
         self.account: dict | None = None
         self.active_peers: set[int] = set()
         self.discovered_bots: dict[int, types.User] = {}
-        self.discovery_avatar_slots = asyncio.Semaphore(3)
+        self.avatar_slots = asyncio.Semaphore(3)
 
     async def connect(self):
         if not self.client.is_connected():
@@ -214,7 +214,7 @@ class Telegram:
         return bots
 
     async def discovered_avatar(self, peer_id: int, avatar_id: int) -> bytes | None:
-        async with self.discovery_avatar_slots:
+        async with self.avatar_slots:
             user = self.discovered_bots.get(peer_id)
             if user is None or user.photo.photo_id != avatar_id:
                 return None
@@ -227,12 +227,13 @@ class Telegram:
             return photo if account_id == (self.account or {}).get("id") else None
 
     async def avatar(self, username: str) -> bytes | None:
-        client = await self.require_client()
-        async with asyncio.timeout(12):
-            entity = await client.get_entity(username)
-            if not isinstance(entity, types.User) or not entity.bot:
-                return None
-            return await client.download_profile_photo(entity, file=bytes, download_big=False)
+        async with self.avatar_slots:
+            client = await self.require_client()
+            async with asyncio.timeout(12):
+                entity = await client.get_entity(username)
+                if not isinstance(entity, types.User) or not entity.bot:
+                    return None
+                return await client.download_profile_photo(entity, file=bytes, download_big=False)
 
     async def checkin(self, bot: dict, on_outbound) -> tuple[str, dict]:
         client = await self.require_client()

@@ -21,7 +21,7 @@ from .store import Store
 from .telegram import LoginProblem, LoginRateLimit, Telegram, TelegramUnavailable
 
 
-APP_VERSION = "0.2.5"
+APP_VERSION = "0.2.6"
 PANEL_DIR = Path(__file__).with_name("panel")
 
 
@@ -181,7 +181,11 @@ def create_app(settings: Settings | None = None, telegram_factory=Telegram) -> F
 
     @api.get("/telegram/bots")
     async def discover(current: Current):
-        return await current.telegram.discover()
+        bots = await current.telegram.discover()
+        for bot in bots:
+            if "avatar_id" in bot:
+                bot["avatar_path"] = f"/api/v1/telegram/bots/{bot['peer_id']}/avatar/{bot['avatar_id']}"
+        return bots
 
     @api.get("/telegram/bots/{peer_id}/avatar/{avatar_id}")
     async def discovered_avatar(peer_id: int, avatar_id: int, current: Current):

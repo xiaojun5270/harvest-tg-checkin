@@ -135,19 +135,26 @@ class APITests(unittest.TestCase):
     def test_discovered_avatar_does_not_require_a_saved_bot(self):
         token = "test-only-token"
         headers = {"Authorization": f"Bearer {token}"}
-        path = "/api/v1/telegram/bots/201/avatar/7001"
+        avatar_id = 9223372036854775801
+        path = f"/api/v1/telegram/bots/201/avatar/{avatar_id}"
         with tempfile.TemporaryDirectory() as directory:
             settings = Settings(token, 1, "0" * 32, Path(directory), ZoneInfo("Asia/Shanghai"))
             with TestClient(create_app(settings, FakeTelegram)) as api:
                 telegram = api.app.state.service.telegram
                 telegram.discovered_avatar = AsyncMock(side_effect=[b"test jpeg", None])
+                telegram.discover = AsyncMock(return_value=[
+                    {"peer_id": 201, "avatar_id": avatar_id}, {"peer_id": 202},
+                ])
+                candidates = api.get("/api/v1/telegram/bots", headers=headers).json()
+                self.assertEqual(candidates[0]["avatar_path"], path)
+                self.assertNotIn("avatar_path", candidates[1])
                 self.assertEqual(api.get(path).status_code, 401)
                 self.assertEqual(api.get("/api/v1/bots", headers=headers).json(), [])
                 image = api.get(path, headers=headers)
                 self.assertEqual(image.status_code, 200)
                 self.assertEqual(image.headers["content-type"], "image/jpeg")
                 self.assertEqual(image.content, b"test jpeg")
-                telegram.discovered_avatar.assert_awaited_once_with(201, 7001)
+                telegram.discovered_avatar.assert_awaited_once_with(201, avatar_id)
                 self.assertEqual(api.get(path, headers=headers).status_code, 404)
 
     def test_chinese_panel_and_build_version(self):
@@ -166,7 +173,7 @@ class APITests(unittest.TestCase):
                     self.assertEqual(api.get("/docs", follow_redirects=False).headers["location"], "/")
                     self.assertIn("Swagger UI", api.get("/api-docs").text)
                     version = api.get("/version")
-                    self.assertEqual(version.json(), {"version": "0.2.5", "revision": "c7eaa2c"})
+                    self.assertEqual(version.json(), {"version": "0.2.6", "revision": "c7eaa2c"})
                     self.assertEqual(version.headers["cache-control"], "no-store")
 
     def test_auth_and_queue(self):

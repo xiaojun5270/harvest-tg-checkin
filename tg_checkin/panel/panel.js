@@ -12,7 +12,7 @@ let codeRetryAt = 0;
 let codeWaitTimer;
 
 function requiresTelegram(button) {
-  return button.id === "run-all" || button.id === "discover-bots";
+  return button.dataset.telegram === "true" || button.id === "run-all" || button.id === "discover-bots";
 }
 
 function codeWaitSeconds() {
@@ -113,8 +113,10 @@ function finishLogin(result) {
 }
 
 handleForm("access-form", "access-message", async () => {
-  session?.abort.abort();
-  session = { token: byId("token").value.trim(), abort: new AbortController() };
+  clearSession();
+  session = {
+    token: byId("token").value.trim(), abort: new AbortController(), avatarRequests: new Map(), avatarURLs: new Set(),
+  };
   const bots = await request("/api/v1/bots");
   byId("access-form").reset();
   byId("access").hidden = true;
@@ -138,14 +140,13 @@ handleForm("access-form", "access-message", async () => {
 });
 
 byId("disconnect").addEventListener("click", () => {
-  session?.abort.abort();
-  session = null;
+  clearSession();
   challenge = null;
   clearTimeout(refreshTimer);
   setLoginState("");
   byId("workspace").hidden = true;
   byId("access").hidden = false;
-  byId("bots").replaceChildren();
+  replaceAvatarList(byId("bots"), []);
   byId("jobs").replaceChildren();
   closeEditor();
   closeDiscovery();
@@ -178,18 +179,107 @@ function element(tag, text, className = "") {
   return node;
 }
 
+function clearSession() {
+  if (!session) return;
+  session.abort.abort();
+  for (const url of session.avatarURLs) URL.revokeObjectURL(url);
+  session = null;
+}
+
+function avatarURL(current, path, key) {
+  if (current.avatarRequests.has(key)) return current.avatarRequests.get(key);
+  const pending = (async () => {
+    const response = await fetch(path, {
+      headers: { Authorization: "Bearer " + current.token, Accept: "image/jpeg" },
+      signal: current.abort.signal, mode: "same-origin", redirect: "error", cache: "no-store",
+    });
+    if (response.status === 404) return null;
+    if (!response.ok) throw new Error("读取 Bot 头像失败");
+    const photo = await response.blob();
+    if (current.abort.signal.aborted || photo.type !== "image/jpeg" || !photo.size || photo.size > 1048576) return null;
+    const url = URL.createObjectURL(photo);
+    current.avatarURLs.add(url);
+    return url;
+  })().catch(() => {
+    current.avatarRequests.delete(key);
+    return null;
+  });
+  current.avatarRequests.set(key, pending);
+  return pending;
+}
+
+const visibleAvatars = new WeakMap();
+const avatarObserver = new IntersectionObserver((entries) => {
+  for (const entry of entries) {
+    if (!entry.isIntersecting) continue;
+    const load = visibleAvatars.get(entry.target);
+    avatarObserver.unobserve(entry.target);
+    visibleAvatars.delete(entry.target);
+    if (entry.target.isConnected) load?.();
+  }
+}, { rootMargin: "100px" });
+
+function botAvatar(path, key = path) {
+  const avatar = element("span", "", "bot-avatar");
+  avatar.setAttribute("aria-hidden", "true");
+  const current = session;
+  if (path && current && authorized) {
+    visibleAvatars.set(avatar, async () => {
+      const url = await avatarURL(current, path, key);
+      if (!url || current !== session || !avatar.isConnected) return;
+      const image = document.createElement("img");
+      image.alt = "";
+      image.decoding = "async";
+      image.addEventListener("error", () => image.remove(), { once: true });
+      image.src = url;
+      avatar.append(image);
+    });
+    avatarObserver.observe(avatar);
+  }
+  return avatar;
+}
+
+function replaceAvatarList(list, rows) {
+  for (const avatar of list.querySelectorAll(".bot-avatar")) {
+    avatarObserver.unobserve(avatar);
+    visibleAvatars.delete(avatar);
+  }
+  list.replaceChildren(...rows);
+}
+
+function botIdentity(bot, tag = "div") {
+  const info = element(tag, "", "bot-identity");
+  const username = "@" + bot.username;
+  info.append(element("strong", bot.name || username));
+  if (bot.name) info.append(element("span", username, "meta"));
+  return info;
+}
+
+function stateBadge(label, state) {
+  const badge = element("span", label, "state-badge");
+  badge.dataset.state = state;
+  return badge;
+}
+
 function renderBots(bots) {
   const rows = bots.map((bot) => {
-    const row = element("li", "");
-    const top = element("div", "", "item-top");
-    const info = element("div", "");
-    info.append(element("strong", bot.name || "@" + bot.username));
-    const plan = bot.enabled ? (bot.schedule || "手动签到") : "已停用";
-    info.append(element("p", "@" + bot.username + " · " + plan, "meta"));
-    const buttons = element("div", "", "actions");
+    const row = element("li", "", "bot-card");
+    const top = element("div", "", "bot-card-header");
+    const avatarPath = "/api/v1/bots/" + bot.id + "/avatar";
+    top.append(botAvatar(avatarPath, avatarPath + ":" + bot.username), botIdentity(bot));
+
+    const plan = element("div", "", "bot-plan");
+    plan.append(element("span", bot.schedule ? "定时 " + bot.schedule : "手动签到"),
+      stateBadge(bot.enabled ? "已启用" : "已停用", bot.enabled ? "success" : "skipped"));
+
+    const buttons = element("div", "", "bot-actions");
     const edit = element("button", "编辑", "secondary");
-    edit.addEventListener("click", () => openEditor(bot));
+    edit.addEventListener("click", () => {
+      closeDiscovery();
+      openEditor(bot);
+    });
     const run = element("button", "签到");
+    run.dataset.telegram = "true";
     run.disabled = !authorized || !bot.enabled;
     run.addEventListener("click", () => action(run, "bot-message", async () => {
       const result = await request("/api/v1/bots/" + bot.id + "/run", {});
@@ -197,11 +287,10 @@ function renderBots(bots) {
       await refreshJobs();
     }));
     buttons.append(edit, run);
-    top.append(info, buttons);
-    row.append(top);
+    row.append(top, plan, buttons);
     return row;
   });
-  byId("bots").replaceChildren(...(rows.length ? rows : [element("li", "暂无 Bot，点上方添加。", "meta")]));
+  replaceAvatarList(byId("bots"), rows.length ? rows : [element("li", "暂无 Bot，点上方添加。", "empty-card meta")]);
 }
 
 async function refreshBots() {
@@ -232,7 +321,7 @@ function closeEditor() {
 
 function closeDiscovery() {
   byId("discover-form").hidden = true;
-  byId("discover-form").reset();
+  replaceAvatarList(byId("discovered-bots"), [element("legend", "Telegram 会话（含归档）")]);
 }
 
 byId("discover-bots").addEventListener("click", () => action(byId("discover-bots"), "bot-message", async () => {
@@ -244,9 +333,7 @@ byId("discover-bots").addEventListener("click", () => action(byId("discover-bots
     request("/api/v1/bots"),
   ]);
   const excluded = new Set(configured.map((bot) => bot.username.toLowerCase()));
-  const list = byId("discovered-bots");
-  list.replaceChildren(element("legend", "Telegram 会话（含归档）"));
-  let count = 0;
+  const options = [];
   for (const bot of discovered) {
     const username = bot.username.toLowerCase();
     if (excluded.has(username)) continue;
@@ -255,14 +342,16 @@ byId("discover-bots").addEventListener("click", () => action(byId("discover-bots
     checkbox.type = "checkbox";
     checkbox.value = username;
     checkbox.dataset.name = [...(bot.name || "")].slice(0, 100).join("");
-    const option = element("label", "");
-    option.append(checkbox, document.createTextNode(" " + (bot.name || "") + " @" + username));
-    list.append(option);
-    count++;
+    const option = element("label", "", "discovery-option");
+    const avatarPath = /^\/api\/v1\/telegram\/bots\/[0-9]+\/avatar\/-?[0-9]+$/.test(bot.avatar_path)
+      ? bot.avatar_path : null;
+    option.append(checkbox, botAvatar(avatarPath), botIdentity({ ...bot, username }, "span"));
+    options.push(option);
   }
-  if (count) {
+  if (options.length) {
+    replaceAvatarList(byId("discovered-bots"), [element("legend", "Telegram 会话（含归档）"), ...options]);
     byId("discover-form").hidden = false;
-    message("bot-message", "已找到 " + count + " 个可添加的 Bot。");
+    message("bot-message", "已找到 " + options.length + " 个可添加的 Bot。");
   } else {
     message("bot-message", "当前会话中没有可添加的 Bot。可以先在 Telegram 打开目标 Bot 的会话。");
   }
@@ -318,10 +407,10 @@ async function refreshJobs() {
   clearTimeout(refreshTimer);
   const jobs = await request("/api/v1/jobs?limit=20");
   const rows = jobs.map((job) => {
-    const row = element("li", "");
+    const row = element("li", "", "job-card");
     const top = element("div", "", "item-top");
     top.append(element("strong", "#" + job.id + " · @" + job.username),
-      element("span", stateLabels[job.state] || job.state, "job-state"));
+      stateBadge(stateLabels[job.state] || job.state, job.state));
     const date = new Date(job.created_at).toLocaleString("zh-CN");
     row.append(top, element("p", date + " · " + (job.trigger === "manual" ? "手动" : "定时"), "meta"));
     if (job.result?.message) row.append(element("p", job.result.message, "meta"));
@@ -342,7 +431,7 @@ async function refreshJobs() {
     }
     return row;
   });
-  byId("jobs").replaceChildren(...(rows.length ? rows : [element("li", "暂无执行记录。", "meta")]));
+  byId("jobs").replaceChildren(...(rows.length ? rows : [element("li", "暂无执行记录。", "empty-card meta")]));
   if (jobs.some((job) => job.state === "queued" || job.state === "running"
     || (job.result?.notification_status === "pending" && Date.now() - Date.parse(job.finished_at) < 60000))) {
     refreshTimer = setTimeout(() => refreshJobs().catch(reportJobError), 3500);
