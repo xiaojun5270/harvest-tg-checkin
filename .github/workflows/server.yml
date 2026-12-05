@@ -4,6 +4,12 @@ on:
     branches: [main]
     tags: ["v*"]
   pull_request:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Existing release tag to build and publish
+        required: true
+        type: string
 
 permissions:
   contents: read
@@ -13,6 +19,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && format('refs/tags/{0}', inputs.release_tag) || github.ref }}
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -22,29 +30,106 @@ jobs:
 
   publish:
     needs: test
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v'))
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && format('refs/tags/{0}', inputs.release_tag) || github.ref }}
+      - name: Resolve release
+        id: release
+        env:
+          RELEASE_TAG: ${{ inputs.release_tag || github.ref_name }}
+        run: |
+          if [[ ! "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([-._][A-Za-z0-9._-]+)?$ ]]; then
+            echo "::error::Release tag must use the vX.Y.Z format."
+            exit 1
+          fi
+          printf 'tag=%s\nrevision=%s\n' "$RELEASE_TAG" "$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+      - name: Verify Docker Hub credentials and configure registry access
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: |
+          python3 - <<'PY'
+          import base64
+          import http.client
+          import json
+          import os
+          import re
+          import sys
+          from pathlib import Path
+          from urllib.parse import urlencode
+
+          def stop(message):
+              sys.exit(f"::error::{message}")
+
+          username = os.environ["DOCKERHUB_USERNAME"].strip()
+          token = os.environ["DOCKERHUB_TOKEN"].strip()
+          if not re.fullmatch(r"[a-z0-9][a-z0-9_-]*", username):
+              stop("DOCKERHUB_USERNAME must contain the Docker Hub username.")
+          if not re.fullmatch(r"[A-Za-z0-9_.-]+", token):
+              stop("DOCKERHUB_TOKEN must contain the access token alone on one line.")
+
+          credentials = base64.b64encode(f"{username}:{token}".encode()).decode()
+          query = urlencode({
+              "service": "registry.docker.io",
+              "scope": "repository:xiaojun5270/tg-checkin:pull,push",
+          })
+          connection = http.client.HTTPSConnection("auth.docker.io", timeout=15)
+          try:
+              connection.request("GET", "/token?" + query, headers={
+                  "Authorization": "Basic " + credentials,
+              })
+              response = connection.getresponse()
+              status = response.status
+              if status != 200:
+                  stop(f"Docker Hub token service returned HTTP {status}. Check the username and access token.")
+              result = json.loads(response.read())
+          except (OSError, http.client.HTTPException):
+              stop("Could not reach the Docker Hub token service.")
+          finally:
+              connection.close()
+
+          access_token = result.get("token") or result.get("access_token") or ""
+          try:
+              claims = access_token.split(".")[1]
+              claims += "=" * (-len(claims) % 4)
+              access = json.loads(base64.urlsafe_b64decode(claims)).get("access", [])
+          except (IndexError, ValueError, TypeError):
+              stop("Docker Hub returned an unexpected token response.")
+          if not any(
+              item.get("name") == "xiaojun5270/tg-checkin" and "push" in item.get("actions", [])
+              for item in access
+          ):
+              stop("Docker Hub accepted the credentials but did not grant push access to xiaojun5270/tg-checkin.")
+
+          config_dir = Path(os.environ["RUNNER_TEMP"]) / "harvest-docker-auth"
+          config_dir.mkdir(mode=0o700, exist_ok=True)
+          config = {"auths": {"https://index.docker.io/v1/": {"auth": credentials}}}
+          with os.fdopen(os.open(config_dir / "config.json", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as file:
+              json.dump(config, file)
+          with open(os.environ["GITHUB_ENV"], "a") as file:
+              file.write(f"DOCKER_CONFIG={config_dir}\n")
+          print("Docker Hub granted push access to xiaojun5270/tg-checkin.")
+          PY
       - uses: docker/setup-qemu-action@v3
       - uses: docker/setup-buildx-action@v3
-      - uses: docker/login-action@v3
-        with:
-          registry: docker.io
-          username: ${{ secrets.DOCKERHUB_USERNAME }}
-          password: ${{ secrets.DOCKERHUB_TOKEN }}
       - uses: docker/metadata-action@v5
         id: meta
         with:
           images: xiaojun5270/tg-checkin
           tags: |
-            type=ref,event=tag
+            type=raw,value=${{ steps.release.outputs.tag }}
             type=raw,value=latest
       - uses: docker/build-push-action@v6
         with:
           context: .
           platforms: linux/amd64,linux/arm64
-          build-args: TG_BUILD_REVISION=${{ github.sha }}
+          build-args: TG_BUILD_REVISION=${{ steps.release.outputs.revision }}
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
+      - name: Remove registry credentials
+        if: always()
+        run: rm -f "$RUNNER_TEMP/harvest-docker-auth/config.json"
