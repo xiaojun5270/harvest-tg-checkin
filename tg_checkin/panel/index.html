@@ -1,0 +1,114 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>Harvest · TG 签到</title>
+  <link rel="stylesheet" href="/panel/panel.css">
+  <script defer src="/panel/panel.js"></script>
+</head>
+<body>
+  <main>
+    <header class="page-header">
+      <div>
+        <p id="version" class="version">正在读取版本</p>
+        <h1>Harvest TG 签到</h1>
+      </div>
+      <a class="docs" href="/docs">接口文档</a>
+    </header>
+
+    <section id="access">
+      <h2>连接服务</h2>
+      <form id="access-form" method="post">
+        <label for="token">访问令牌 <span>容器配置中的 TG_SERVICE_TOKEN</span></label>
+        <div class="form-row">
+          <input id="token" type="password" autocomplete="off" required placeholder="输入访问令牌">
+          <button>连接</button>
+        </div>
+      </form>
+      <p id="access-message" class="feedback" role="status" aria-live="polite"></p>
+    </section>
+
+    <div id="workspace" hidden>
+      <section>
+        <div class="section-heading">
+          <h2>Telegram 账号</h2>
+          <button id="disconnect" type="button" class="secondary">退出面板</button>
+        </div>
+        <p id="telegram-status" class="status" role="status">正在读取账号</p>
+        <form id="phone-form" method="post" hidden>
+          <label for="phone">国际格式手机号</label>
+          <div class="form-row">
+            <input id="phone" type="tel" required autocomplete="tel" placeholder="如 +8613800000000">
+            <button>发送验证码</button>
+          </div>
+        </form>
+        <form id="code-form" method="post" hidden>
+          <label for="code">Telegram 验证码</label>
+          <div class="form-row">
+            <input id="code" inputmode="numeric" autocomplete="one-time-code" required maxlength="10">
+            <button>验证</button>
+          </div>
+        </form>
+        <form id="password-form" method="post" hidden>
+          <label for="password">Telegram 两步验证密码</label>
+          <div class="form-row">
+            <input id="password" type="password" autocomplete="off" required>
+            <button>登录</button>
+          </div>
+        </form>
+        <p id="telegram-message" class="feedback" role="status" aria-live="polite"></p>
+      </section>
+
+      <section>
+        <div class="section-heading">
+          <h2>签到 Bot</h2>
+          <div class="actions">
+            <button id="add-bot" type="button" class="secondary">添加 Bot</button>
+            <button id="run-all" type="button" disabled>全部签到</button>
+          </div>
+        </div>
+        <p id="bot-message" class="feedback" role="status" aria-live="polite"></p>
+        <form id="bot-form" method="post" hidden class="editor">
+          <h3 id="editor-title">添加 Bot</h3>
+          <div class="field-grid">
+            <label for="username">Bot 用户名<input id="username" required placeholder="@example_bot"></label>
+            <label for="bot-name">显示名称<input id="bot-name" maxlength="100"></label>
+          </div>
+          <label for="commands">签到命令 <span>每行一条，按顺序执行</span></label>
+          <textarea id="commands" required rows="2">/checkin</textarea>
+          <div class="field-grid">
+            <label for="schedule">定时时间 <span>留空仅手动执行</span><input id="schedule" type="time"></label>
+            <label class="checkbox"><input id="enabled" type="checkbox" checked> 启用 Bot</label>
+          </div>
+          <fieldset id="weekdays">
+            <legend>定时星期</legend>
+            <label><input type="checkbox" value="1" checked> 一</label>
+            <label><input type="checkbox" value="2" checked> 二</label>
+            <label><input type="checkbox" value="3" checked> 三</label>
+            <label><input type="checkbox" value="4" checked> 四</label>
+            <label><input type="checkbox" value="5" checked> 五</label>
+            <label><input type="checkbox" value="6" checked> 六</label>
+            <label><input type="checkbox" value="7" checked> 日</label>
+          </fieldset>
+          <div class="actions">
+            <button>保存</button>
+            <button id="cancel-edit" type="button" class="secondary">取消</button>
+          </div>
+        </form>
+        <ul id="bots" class="items"></ul>
+      </section>
+
+      <section>
+        <div class="section-heading">
+          <h2>最近执行</h2>
+          <button id="reload" type="button" class="secondary">刷新记录</button>
+        </div>
+        <p id="job-message" class="feedback" role="status" aria-live="polite"></p>
+        <ul id="jobs" class="items"></ul>
+      </section>
+    </div>
+  </main>
+</body>
+</html>

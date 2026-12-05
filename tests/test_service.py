@@ -5,7 +5,7 @@ import unittest
 from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 from zoneinfo import ZoneInfo
 
 from fastapi.testclient import TestClient
@@ -91,6 +91,21 @@ class FakeTelegram:
 
 
 class APITests(unittest.TestCase):
+    def test_chinese_panel_and_build_version(self):
+        with tempfile.TemporaryDirectory() as directory:
+            settings = Settings("test-only-token", 1, "0" * 32, Path(directory), ZoneInfo("Asia/Shanghai"))
+            with patch.dict("os.environ", {"TG_BUILD_REVISION": "c7eaa2c"}):
+                with TestClient(create_app(settings, FakeTelegram)) as api:
+                    page = api.get("/")
+                    self.assertEqual(page.status_code, 200)
+                    self.assertIn('lang="zh-CN"', page.text)
+                    self.assertIn("发送验证码", page.text)
+                    self.assertEqual(api.get("/panel/panel.js").status_code, 200)
+                    self.assertEqual(api.get("/panel/panel.css").status_code, 200)
+                    version = api.get("/version")
+                    self.assertEqual(version.json(), {"version": "0.2.0", "revision": "c7eaa2c"})
+                    self.assertEqual(version.headers["cache-control"], "no-store")
+
     def test_auth_and_queue(self):
         token = "test-token-for-local-integration-only"
         headers = {"Authorization": f"Bearer {token}"}

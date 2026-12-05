@@ -11,15 +11,15 @@
 Docker Hub 镜像为 `xiaojun5270/tg-checkin:latest`。镜像发布后，使用 `docker compose up -d` 启动。也可以从源码构建并启动。
 
 ```sh
-docker build -t xiaojun5270/tg-checkin:latest .
+docker build --build-arg TG_BUILD_REVISION="$(git rev-parse --short HEAD)" -t xiaojun5270/tg-checkin:latest .
 docker compose up -d --pull never
 ```
 
 ## 授权与使用
 
-打开 `http://127.0.0.1:8787/docs`，点击 **Authorize** 并输入 `TG_SERVICE_TOKEN`。依次调用 `/api/v1/telegram/login/start` 和 `/api/v1/telegram/login/code`，按需完成 `/api/v1/telegram/login/password`。
+打开 `http://127.0.0.1:8787/`，输入 `TG_SERVICE_TOKEN`。按页面提示完成 Telegram 授权，即可添加 Bot、设置签到时间并查看记录。页首显示版本和构建提交。
 
-授权后可在 `/docs` 中添加 Bot、导入 iOS Bot 配置、发起签到和查询记录。`/health` 用于检查服务运行状态。
+`/docs` 提供 API 调试和 iOS 配置导入接口。`/health` 检查服务状态，`/version` 返回版本和构建提交。
 
 ## 数据与外网访问
 
