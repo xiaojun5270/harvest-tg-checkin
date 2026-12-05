@@ -16,7 +16,7 @@ from tg_checkin.config import Settings, proxy_settings
 from tg_checkin.models import BotInput
 from tg_checkin.service import due
 from tg_checkin.store import Store
-from tg_checkin.telegram import LoginProblem, Telegram, evaluate, run_commands
+from tg_checkin.telegram import LoginProblem, LoginRateLimit, Telegram, evaluate, run_commands
 
 
 class StoreTests(unittest.TestCase):
@@ -100,10 +100,13 @@ class APITests(unittest.TestCase):
                     self.assertEqual(page.status_code, 200)
                     self.assertIn('lang="zh-CN"', page.text)
                     self.assertIn("发送验证码", page.text)
+                    self.assertIn("自动识别 Bot", page.text)
                     self.assertEqual(api.get("/panel/panel.js").status_code, 200)
                     self.assertEqual(api.get("/panel/panel.css").status_code, 200)
+                    self.assertEqual(api.get("/docs", follow_redirects=False).headers["location"], "/")
+                    self.assertIn("Swagger UI", api.get("/api-docs").text)
                     version = api.get("/version")
-                    self.assertEqual(version.json(), {"version": "0.2.0", "revision": "c7eaa2c"})
+                    self.assertEqual(version.json(), {"version": "0.2.1", "revision": "c7eaa2c"})
                     self.assertEqual(version.headers["cache-control"], "no-store")
 
     def test_auth_and_queue(self):
@@ -162,6 +165,7 @@ class LoginTests(unittest.IsolatedAsyncioTestCase):
         reply = await self.telegram.login_start("+8600000000000")
 
         self.assertEqual(reply["state"], "code_required")
+        self.assertIn("官方会话", reply["code_hint"])
         self.assertEqual(self.client._sender.send.await_count, 2)
         self.client._switch_dc.assert_awaited_once_with(3)
         self.assertEqual(self.telegram.challenge.code_hash, "mock-hash")
@@ -175,6 +179,15 @@ class LoginTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(LoginProblem, "官方客户端"):
             await self.telegram.login_start("+8600000000000")
         self.assertIsNone(self.telegram.challenge)
+
+    async def test_telegram_wait_prevents_another_code_request(self):
+        self.client._sender.send = AsyncMock(side_effect=errors.FloodWaitError(request=None, capture=120))
+        for _ in range(2):
+            with self.assertRaises(LoginRateLimit) as error:
+                await self.telegram.login_start("+8600000000000")
+            self.assertGreater(error.exception.retry_after, 0)
+            self.assertLessEqual(error.exception.retry_after, 120)
+        self.assertEqual(self.client._sender.send.await_count, 1)
 
 
 class ReplyTests(unittest.IsolatedAsyncioTestCase):

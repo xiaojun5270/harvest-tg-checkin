@@ -17,9 +17,9 @@ docker compose up -d --pull never
 
 ## 授权与使用
 
-打开 `http://127.0.0.1:8787/`，输入 `TG_SERVICE_TOKEN`。按页面提示完成 Telegram 授权，即可添加 Bot、设置签到时间并查看记录。页首显示版本和构建提交。
+打开 `http://127.0.0.1:8787/`，输入 `TG_SERVICE_TOKEN`。按页面提示完成 Telegram 授权，即可从最近会话自动识别 Bot、设置签到时间并查看记录。页首显示版本和构建提交。
 
-`/docs` 提供 API 调试和 iOS 配置导入接口。`/health` 检查服务状态，`/version` 返回版本和构建提交。
+`/docs` 会打开中文面板。API 调试与 iOS 配置导入入口为 `/api-docs`。`/health` 检查服务状态，`/version` 返回版本和构建提交。
 
 ## 数据与外网访问
 

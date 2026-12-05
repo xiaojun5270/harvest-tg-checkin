@@ -15,7 +15,6 @@
         <p id="version" class="version">正在读取版本</p>
         <h1>Harvest TG 签到</h1>
       </div>
-      <a class="docs" href="/docs">接口文档</a>
     </header>
 
     <section id="access">
@@ -41,7 +40,7 @@
           <label for="phone">国际格式手机号</label>
           <div class="form-row">
             <input id="phone" type="tel" required autocomplete="tel" placeholder="如 +8613800000000">
-            <button>发送验证码</button>
+            <button id="send-code">发送验证码</button>
           </div>
         </form>
         <form id="code-form" method="post" hidden>
@@ -65,11 +64,22 @@
         <div class="section-heading">
           <h2>签到 Bot</h2>
           <div class="actions">
+            <button id="discover-bots" type="button" class="secondary" disabled>自动识别 Bot</button>
             <button id="add-bot" type="button" class="secondary">添加 Bot</button>
             <button id="run-all" type="button" disabled>全部签到</button>
           </div>
         </div>
         <p id="bot-message" class="feedback" role="status" aria-live="polite"></p>
+        <form id="discover-form" method="post" class="editor" hidden>
+          <h3>选择要添加的 Bot</h3>
+          <fieldset id="discovered-bots" class="discovered-list">
+            <legend>Telegram 最近会话</legend>
+          </fieldset>
+          <div class="actions">
+            <button id="import-bots">添加所选</button>
+            <button id="close-discovery" type="button" class="secondary">取消</button>
+          </div>
+        </form>
         <form id="bot-form" method="post" hidden class="editor">
           <h3 id="editor-title">添加 Bot</h3>
           <div class="field-grid">

@@ -1,6 +1,7 @@
 import asyncio
 import secrets
 from dataclasses import dataclass
+from math import ceil
 from time import monotonic
 
 from telethon import TelegramClient, errors, events, functions, types
@@ -14,6 +15,23 @@ class TelegramUnavailable(Exception):
 
 class LoginProblem(Exception):
     pass
+
+
+class LoginRateLimit(Exception):
+    def __init__(self, retry_after: int):
+        self.retry_after = retry_after
+        super().__init__(f"请等待 {retry_after} 秒后再申请验证码")
+
+
+def login_code_hint(code_type) -> str:
+    hints = {
+        types.auth.SentCodeTypeApp: "请在已经登录的 Telegram App 中打开「Telegram」官方会话查看验证码。",
+        types.auth.SentCodeTypeSms: "请查看登录手机号收到的短信。",
+        types.auth.SentCodeTypeEmailCode: "请查看 Telegram 登录邮箱收到的验证码。",
+        types.auth.SentCodeTypeCall: "请接听 Telegram 拨打的电话获取验证码。",
+        types.auth.SentCodeTypeMissedCall: "请查看 Telegram 来电记录，按官方客户端提示获取验证码。",
+    }
+    return hints.get(type(code_type), "请在 Telegram 官方客户端查看本次登录的验证提示。")
 
 
 @dataclass
@@ -40,6 +58,7 @@ class Telegram:
         )
         self.lock = asyncio.Lock()
         self.challenge: LoginChallenge | None = None
+        self.code_retry_at = 0.0
         self.account: dict | None = None
         self.active_peers: set[int] = set()
 
@@ -61,13 +80,19 @@ class Telegram:
 
     async def login_start(self, phone: str) -> dict:
         async with self.lock:
+            retry_after = ceil(self.code_retry_at - monotonic())
+            if retry_after > 0:
+                raise LoginRateLimit(retry_after)
             await self.connect()
             if self.account or await asyncio.wait_for(self.client.is_user_authorized(), 10):
                 raise LoginProblem("已有 Telegram 会话")
-            if self.challenge and monotonic() < self.challenge.expires - 270:
-                raise LoginProblem("请等待 30 秒再申请新的验证码")
             async with asyncio.timeout(20):
-                sent = await self.request_login_code(phone)
+                try:
+                    sent = await self.request_login_code(phone)
+                except (errors.FloodWaitError, errors.FloodTestPhoneWaitError) as error:
+                    retry_after = max(1, error.seconds)
+                    self.code_retry_at = monotonic() + retry_after
+                    raise LoginRateLimit(retry_after) from None
                 if isinstance(sent, types.auth.SentCodeSuccess):
                     user = await self.client.get_me()
                     if user is None:
@@ -80,7 +105,13 @@ class Telegram:
             if isinstance(sent.type, types.auth.SentCodeTypeSetUpEmailRequired):
                 raise LoginProblem("Telegram 要求先设置登录邮箱，请在官方客户端完成")
             self.challenge = LoginChallenge(secrets.token_urlsafe(24), phone, sent.phone_code_hash, monotonic() + 300)
-            return {"state": "code_required", "challenge": self.challenge.id}
+            self.code_retry_at = monotonic() + 30
+            return {
+                "state": "code_required",
+                "challenge": self.challenge.id,
+                "retry_after": 30,
+                "code_hint": login_code_hint(sent.type),
+            }
 
     async def request_login_code(self, phone: str):
         number = phone.removeprefix("+")

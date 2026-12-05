@@ -8,7 +8,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, Body, Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from fastapi.staticfiles import StaticFiles
 from pydantic import ValidationError
@@ -18,10 +18,10 @@ from .config import Settings
 from .models import BotInput, LoginCode, LoginPassword, LoginStart
 from .service import Service
 from .store import Store
-from .telegram import LoginProblem, Telegram, TelegramUnavailable
+from .telegram import LoginProblem, LoginRateLimit, Telegram, TelegramUnavailable
 
 
-APP_VERSION = "0.2.0"
+APP_VERSION = "0.2.1"
 PANEL_DIR = Path(__file__).with_name("panel")
 
 
@@ -46,13 +46,20 @@ def create_app(settings: Settings | None = None, telegram_factory=Telegram) -> F
         finally:
             store.db.close()
 
-    app = FastAPI(title="Harvest TG 签到", version=APP_VERSION, lifespan=lifespan)
+    app = FastAPI(
+        title="Harvest TG 签到", version=APP_VERSION, lifespan=lifespan,
+        docs_url="/api-docs", swagger_ui_oauth2_redirect_url="/api-docs/oauth2-redirect",
+    )
     app.mount("/panel", StaticFiles(directory=PANEL_DIR), name="panel")
     scheme = HTTPBearer(auto_error=False)
 
     @app.get("/", include_in_schema=False)
     async def dashboard():
         return FileResponse(PANEL_DIR / "index.html", headers={"Cache-Control": "no-cache"})
+
+    @app.get("/docs", include_in_schema=False)
+    async def old_panel_link():
+        return RedirectResponse("/", status_code=302, headers={"Cache-Control": "no-store"})
 
     @app.get("/version")
     async def version():
@@ -88,6 +95,13 @@ def create_app(settings: Settings | None = None, telegram_factory=Telegram) -> F
     async def login_problem(_request, error):
         return JSONResponse({"detail": str(error)}, status_code=409)
 
+    @app.exception_handler(LoginRateLimit)
+    async def login_rate_limit(_request, error):
+        return JSONResponse(
+            {"detail": str(error), "retry_after": error.retry_after},
+            status_code=429, headers={"Retry-After": str(error.retry_after)},
+        )
+
     @app.exception_handler(TelegramUnavailable)
     async def telegram_unavailable(_request, error):
         return JSONResponse({"detail": str(error)}, status_code=503)
@@ -102,6 +116,7 @@ def create_app(settings: Settings | None = None, telegram_factory=Telegram) -> F
             "PhoneCodeInvalidError": "验证码不正确",
             "PhoneCodeExpiredError": "验证码已过期，请重新发送",
             "PhoneNumberInvalidError": "手机号不正确",
+            "PhoneNumberFloodError": "Telegram 暂时限制向此号码发送验证码。请等限制解除后再试。",
             "PhoneNumberBannedError": "Telegram 已封禁此号码",
             "PhoneNumberUnoccupiedError": "此手机号需要先在 Telegram 官方客户端注册",
             "PhoneMigrateError": "Telegram 数据中心切换未完成，请稍后重试",

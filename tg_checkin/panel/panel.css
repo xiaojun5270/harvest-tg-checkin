@@ -61,6 +61,8 @@ button.secondary { background: #f4f8f5; color: var(--accent); border-color: var(
 button:disabled { opacity: .48; cursor: default; }
 :focus-visible { outline: 2px solid #227d59; outline-offset: 2px; }
 fieldset { display: flex; flex-wrap: wrap; gap: .7rem; border: 1px solid var(--line); border-radius: .45rem; }
+.discovered-list { display: grid; max-height: 16rem; overflow: auto; }
+.discovered-list label { overflow-wrap: anywhere; }
 legend, .meta, .status, .feedback { color: var(--muted); font-size: .9rem; }
 .feedback:empty { display: none; }
 .feedback.error { color: #9b2c24; }

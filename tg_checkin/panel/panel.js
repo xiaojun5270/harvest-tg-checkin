@@ -8,6 +8,30 @@ let challenge = null;
 let authorized = false;
 let editingBot = null;
 let refreshTimer;
+let codeRetryAt = 0;
+let codeWaitTimer;
+
+function requiresTelegram(button) {
+  return button.id === "run-all" || button.id === "discover-bots";
+}
+
+function codeWaitSeconds() {
+  return Math.max(0, Math.ceil((codeRetryAt - Date.now()) / 1000));
+}
+
+function showCodeWait(seconds) {
+  if (!Number.isFinite(seconds) || seconds <= 0) return;
+  codeRetryAt = Math.max(codeRetryAt, Date.now() + seconds * 1000);
+  clearTimeout(codeWaitTimer);
+  function tick() {
+    const remaining = codeWaitSeconds();
+    const button = byId("send-code");
+    button.disabled = remaining > 0;
+    button.textContent = remaining ? remaining + " 秒后可重新发送" : "发送验证码";
+    if (remaining) codeWaitTimer = setTimeout(tick, 1000);
+  }
+  tick();
+}
 
 function message(id, text = "", error = false) {
   const element = byId(id);
@@ -28,20 +52,25 @@ async function request(path, data, method = data ? "POST" : "GET") {
   if (current?.abort.signal.aborted) throw new DOMException("", "AbortError");
   if (!response.ok) {
     const detail = response.status === 401 ? "访问令牌无效，请检查后重新连接。" : result.detail;
-    throw new Error(typeof detail === "string" ? detail : "服务请求失败（" + response.status + "）。");
+    const error = new Error(typeof detail === "string" ? detail : "服务请求失败（" + response.status + "）。");
+    if (response.status === 429) error.retryAfter = Number(result.retry_after || response.headers.get("Retry-After"));
+    throw error;
   }
   return result;
 }
 
 async function action(button, feedback, work) {
+  if (button.disabled) return;
   button.disabled = true;
   message(feedback);
   try {
     await work();
   } catch (error) {
+    if (button.id === "send-code") showCodeWait(error.retryAfter);
     if (error.name !== "AbortError") message(feedback, error.message || "连接失败，请重试。", true);
   } finally {
-    button.disabled = button.id === "run-all" && !authorized;
+    button.disabled = (requiresTelegram(button) && !authorized)
+      || (button.id === "send-code" && codeWaitSeconds() > 0);
   }
 }
 
@@ -62,6 +91,7 @@ function setLoginState(step, account = null) {
   byId("telegram-status").textContent = authorized ? "已授权 " + name
     : step === "checking" ? "正在查询授权状态…" : "等待 Telegram 授权";
   byId("run-all").disabled = !authorized;
+  byId("discover-bots").disabled = !authorized;
 }
 
 function finishLogin(result) {
@@ -73,7 +103,8 @@ function finishLogin(result) {
     byId("password-form").reset();
     message("telegram-message", "Telegram 登录成功。");
   } else if (result.state === "code_required") {
-    message("telegram-message", "验证码已发送，请查看 Telegram 并输入验证码。");
+    showCodeWait(result.retry_after);
+    message("telegram-message", result.code_hint || "请在 Telegram 官方客户端查看登录验证码。");
     byId("code").focus();
   } else if (result.state === "password_required") {
     message("telegram-message", "此账号开启了两步验证。");
@@ -114,6 +145,7 @@ byId("disconnect").addEventListener("click", () => {
   byId("bots").replaceChildren();
   byId("jobs").replaceChildren();
   closeEditor();
+  closeDiscovery();
   for (const id of ["phone-form", "code-form", "password-form"]) byId(id).reset();
   for (const id of ["telegram-message", "bot-message", "job-message"]) message(id);
   byId("token").focus();
@@ -195,7 +227,59 @@ function closeEditor() {
   editingBot = null;
 }
 
-byId("add-bot").addEventListener("click", () => openEditor());
+function closeDiscovery() {
+  byId("discover-form").hidden = true;
+  byId("discover-form").reset();
+}
+
+byId("discover-bots").addEventListener("click", () => action(byId("discover-bots"), "bot-message", async () => {
+  closeEditor();
+  closeDiscovery();
+  message("bot-message", "正在读取 Telegram 最近会话…");
+  const [discovered, configured] = await Promise.all([
+    request("/api/v1/telegram/bots"),
+    request("/api/v1/bots"),
+  ]);
+  const excluded = new Set(configured.map((bot) => bot.username.toLowerCase()));
+  const list = byId("discovered-bots");
+  list.replaceChildren(element("legend", "Telegram 最近会话"));
+  let count = 0;
+  for (const bot of discovered) {
+    const username = bot.username.toLowerCase();
+    if (excluded.has(username)) continue;
+    excluded.add(username);
+    const checkbox = document.createElement("input");
+    checkbox.type = "checkbox";
+    checkbox.value = username;
+    checkbox.dataset.name = [...(bot.name || "")].slice(0, 100).join("");
+    const option = element("label", "");
+    option.append(checkbox, document.createTextNode(" " + (bot.name || "") + " @" + username));
+    list.append(option);
+    count++;
+  }
+  if (count) {
+    byId("discover-form").hidden = false;
+    message("bot-message", "已找到 " + count + " 个可添加的 Bot。");
+  } else {
+    message("bot-message", "最近会话中没有可添加的 Bot。可以先在 Telegram 打开目标 Bot 的会话。");
+  }
+}));
+byId("close-discovery").addEventListener("click", closeDiscovery);
+handleForm("discover-form", "bot-message", async () => {
+  const selected = Array.from(byId("discovered-bots").querySelectorAll("input:checked"), (item) => ({
+    username: item.value, name: item.dataset.name,
+  }));
+  if (!selected.length) throw new Error("请选择至少一个 Bot。");
+  const result = await request("/api/v1/bots/import", selected);
+  closeDiscovery();
+  message("bot-message", "已添加 " + result.imported + " 个 Bot" + (result.skipped ? "，跳过 " + result.skipped + " 个已添加的 Bot。" : "。"));
+  await refreshBots();
+});
+
+byId("add-bot").addEventListener("click", () => {
+  closeDiscovery();
+  openEditor();
+});
 byId("cancel-edit").addEventListener("click", closeEditor);
 handleForm("bot-form", "bot-message", async () => {
   const { id, ...previous } = editingBot || {};
