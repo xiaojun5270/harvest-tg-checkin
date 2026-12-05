@@ -3,7 +3,7 @@ import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
 
-from .models import BotInput
+from .models import BotInput, TELEGRAM_QUIZ_TIMEOUT, TELEGRAM_REPLY_TIMEOUT
 
 
 def timestamp() -> str:
@@ -107,14 +107,17 @@ class Store:
             if active:
                 return active["id"] if trigger == "manual" else None
             last = self.db.execute(
-                "SELECT state FROM jobs WHERE bot_id=? AND (day=? OR outcome_day=?)"
-                " AND state IN ('success','uncertain') ORDER BY id DESC",
+                "SELECT state, result FROM jobs WHERE bot_id=? AND (day=? OR outcome_day=?)"
+                " AND state IN ('success','uncertain') ORDER BY id DESC LIMIT 1",
                 (bot["id"], day, day),
-            ).fetchall()
+            ).fetchone()
             if trigger == "scheduled" and last:
                 return None
-            if trigger == "manual" and last and last[0]["state"] == "uncertain" and not allow_uncertain:
-                return None
+            if trigger == "manual" and last and last["state"] == "uncertain" and not allow_uncertain:
+                message = json.loads(last["result"]).get("message")
+                # Existing jobs record timeout reasons in the result message.
+                if message not in (TELEGRAM_REPLY_TIMEOUT, TELEGRAM_QUIZ_TIMEOUT):
+                    return None
             cursor = self.db.execute(
                 "INSERT OR IGNORE INTO jobs(bot_id,username,config,trigger,day,state,created_at)"
                 " VALUES (?,?,?,?,?,'queued',?)",

@@ -92,6 +92,46 @@ class FakeTelegram:
 
 
 class APITests(unittest.TestCase):
+    def test_manual_checkin_can_retry_existing_timeouts(self):
+        token = "test-only-token"
+        headers = {"Authorization": f"Bearer {token}"}
+        day = "2026-12-05"
+        with tempfile.TemporaryDirectory() as directory:
+            settings = Settings(token, 1, "0" * 32, Path(directory), ZoneInfo("Asia/Shanghai"))
+            store = Store(settings.data_dir / "checkin.sqlite3")
+            try:
+                previous = {}
+                for username, message in (
+                    ("reply_timeout_bot", "命令可能已发送，等待 Telegram 回复超时"),
+                    ("quiz_timeout_bot", "答题结果待确认，请在 Telegram 中核对"),
+                    ("manual_answer_bot", "请在 Telegram 中手动完成签到答题"),
+                ):
+                    bot = store.save_bot(BotInput(username=username))
+                    job = store.enqueue(bot, "manual", day)
+                    store.finish(job, "uncertain", {"message": message}, day)
+                    self.assertIsNone(store.enqueue(bot, "scheduled", day))
+                    previous[username] = (bot["id"], job)
+            finally:
+                store.db.close()
+
+            with patch.object(Service, "day", return_value=day):
+                with TestClient(create_app(settings, FakeTelegram)) as api:
+                    single_id, old_single = previous["reply_timeout_bot"]
+                    retry = api.post(f"/api/v1/bots/{single_id}/run", headers=headers)
+                    self.assertEqual(retry.status_code, 202, retry.text)
+                    self.assertNotEqual(retry.json()["job_id"], old_single)
+
+                    quiz_id, old_quiz = previous["quiz_timeout_bot"]
+                    manual_id, _ = previous["manual_answer_bot"]
+                    batch = api.post("/api/v1/bots/run-all", headers=headers)
+                    self.assertEqual(batch.status_code, 202, batch.text)
+                    jobs = {job["bot_id"]: job["job_id"] for job in batch.json()["jobs"]}
+                    self.assertIn(quiz_id, jobs)
+                    self.assertNotEqual(jobs[quiz_id], old_quiz)
+                    self.assertEqual(batch.json()["pending_confirmation"], [manual_id])
+                    old = api.get(f"/api/v1/jobs/{old_quiz}", headers=headers).json()
+                    self.assertEqual(old["state"], "uncertain")
+
     def test_discovered_avatar_does_not_require_a_saved_bot(self):
         token = "test-only-token"
         headers = {"Authorization": f"Bearer {token}"}
@@ -126,7 +166,7 @@ class APITests(unittest.TestCase):
                     self.assertEqual(api.get("/docs", follow_redirects=False).headers["location"], "/")
                     self.assertIn("Swagger UI", api.get("/api-docs").text)
                     version = api.get("/version")
-                    self.assertEqual(version.json(), {"version": "0.2.4", "revision": "c7eaa2c"})
+                    self.assertEqual(version.json(), {"version": "0.2.5", "revision": "c7eaa2c"})
                     self.assertEqual(version.headers["cache-control"], "no-store")
 
     def test_auth_and_queue(self):

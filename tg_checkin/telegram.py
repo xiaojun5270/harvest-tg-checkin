@@ -9,6 +9,7 @@ from unicodedata import normalize
 from telethon import TelegramClient, errors, events, functions, types
 
 from .config import Settings
+from .models import TELEGRAM_QUIZ_TIMEOUT, TELEGRAM_REPLY_TIMEOUT
 
 
 class TelegramUnavailable(Exception):
@@ -391,8 +392,8 @@ async def run_commands(client, entity, bot: dict, on_outbound) -> tuple[str, dic
             except TimeoutError:
                 if quiz_question is not None:
                     replies.append({"command": command, "response": quiz_question, "state": "unmatched"})
-                    return "uncertain", {"message": "答题结果待确认，请在 Telegram 中核对", "replies": replies}
-                return "uncertain", {"message": "命令可能已发送，等待 Telegram 回复超时", "replies": replies}
+                    return "uncertain", {"message": TELEGRAM_QUIZ_TIMEOUT, "replies": replies}
+                return "uncertain", {"message": TELEGRAM_REPLY_TIMEOUT, "replies": replies}
         return replies[-1]["state"], {"replies": replies}
     finally:
         client.remove_event_handler(receive)

@@ -3,6 +3,9 @@ from typing import Annotated
 
 from pydantic import BaseModel, Field, StringConstraints, field_validator, model_validator
 
+TELEGRAM_REPLY_TIMEOUT = "命令可能已发送，等待 Telegram 回复超时"
+TELEGRAM_QUIZ_TIMEOUT = "答题结果待确认，请在 Telegram 中核对"
+
 ShortText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=240)]
 
 
