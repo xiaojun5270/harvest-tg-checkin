@@ -1,8 +1,10 @@
 import asyncio
+import re
 import secrets
 from dataclasses import dataclass
 from math import ceil
 from time import monotonic
+from unicodedata import normalize
 
 from telethon import TelegramClient, errors, events, functions, types
 
@@ -265,6 +267,45 @@ def evaluate(text: str, bot: dict) -> str:
     return "unmatched"
 
 
+ARITHMETIC_QUESTION = re.compile(
+    r"^[ \t]*([+-]?[0-9]{1,9})[ \t]*([+\-×xX*÷/])[ \t]*([+-]?[0-9]{1,9})[ \t]*=[ \t]*\?[ \t]*$",
+    re.MULTILINE,
+)
+ANSWER_PROMPTS = ("请选择正确答案", "请选择答案", "请回答以下问题")
+CLICKABLE_BUTTONS = (types.KeyboardButton, types.KeyboardButtonCallback)
+
+
+def find_quiz_answer(text: str, buttons) -> tuple[bool, object | None]:
+    normalized = normalize("NFKC", text).replace("−", "-").replace("\r\n", "\n")
+    equations = ARITHMETIC_QUESTION.findall(normalized)
+    has_prompt = any(prompt in normalized for prompt in ANSWER_PROMPTS) or any(
+        line.rstrip().endswith("签到验证") for line in normalized.splitlines()
+    )
+    if not equations and not has_prompt:
+        return False, None
+    if len(equations) != 1:
+        return True, None
+    left, operator, right = equations[0]
+    left, right = int(left), int(right)
+    if operator == "+":
+        answer = left + right
+    elif operator == "-":
+        answer = left - right
+    elif operator in "×xX*":
+        answer = left * right
+    elif right != 0 and left % right == 0:
+        answer = left // right
+    else:
+        return True, None
+    matches = []
+    for row in buttons or ():
+        for button in row:
+            label = normalize("NFKC", button.text).replace("−", "-").strip()
+            if isinstance(button.button, CLICKABLE_BUTTONS) and label == str(answer):
+                matches.append(button)
+    return True, matches[0] if len(matches) == 1 else None
+
+
 async def run_commands(client, entity, bot: dict, on_outbound) -> tuple[str, dict]:
     inbox = asyncio.Queue(maxsize=32)
     replies = []
@@ -280,13 +321,36 @@ async def run_commands(client, entity, bot: dict, on_outbound) -> tuple[str, dic
             message = await inbox.get()
             if message.id > after:
                 return message
-            if message.id == after and edited_since and message.edit_date != edited_since.edit_date:
+            if message.id == after and edited_since is not None and (
+                message.edit_date != edited_since.edit_date
+                or message.raw_text != edited_since.raw_text
+                or message.reply_markup != edited_since.reply_markup
+            ):
                 return message
+
+    def quiz_result(text: str) -> str:
+        if any(word in text for word in ("回答错误", "答案错误", "答错", "答题超时", "题目已过期")):
+            return "failed"
+        if find_quiz_answer(text, None)[0]:
+            return "unmatched"
+        return evaluate(text, bot)
+
+    async def click_button(button, reply, result):
+        clicked = await button.click()
+        if isinstance(button.button, types.KeyboardButton):
+            reply = await receive_reply(clicked.id)
+        else:
+            notice = getattr(clicked, "message", None) or ""
+            if result(notice) != "unmatched":
+                return reply, notice
+            reply = await receive_reply(reply.id, edited_since=reply)
+        return reply, reply.raw_text or ""
 
     client.add_event_handler(receive, events.NewMessage(chats=entity, incoming=True))
     client.add_event_handler(receive, events.MessageEdited(chats=entity, incoming=True))
     try:
         for command in bot["commands"]:
+            quiz_question = None
             try:
                 async with asyncio.timeout(timeout):
                     on_outbound()
@@ -294,33 +358,40 @@ async def run_commands(client, entity, bot: dict, on_outbound) -> tuple[str, dic
                     reply = await receive_reply(sent.id)
                 text = reply.raw_text or ""
                 state = evaluate(text, bot)
-                if bot["press_panel"] and state == "unmatched" and reply.buttons:
+                is_quiz, answer = find_quiz_answer(text, reply.buttons)
+                if bot["press_panel"] and not is_quiz and state == "unmatched" and reply.buttons:
                     words = bot["panel_keywords"] or ["签到"]
                     button = next((
                         button for row in reply.buttons for button in row
-                        if isinstance(button.button, (types.KeyboardButton, types.KeyboardButtonCallback))
+                        if isinstance(button.button, CLICKABLE_BUTTONS)
                         and any(word.casefold() in button.text.casefold() for word in words)
                     ), None)
-                    if button is None:
+                    if button is not None:
+                        async with asyncio.timeout(timeout):
+                            reply, text = await click_button(button, reply, lambda text: evaluate(text, bot))
+                        state = evaluate(text, bot)
+                        is_quiz, answer = find_quiz_answer(text, reply.buttons)
+                if is_quiz:
+                    quiz_question = text
+                    if not bot["press_panel"] or answer is None:
                         replies.append({"command": command, "response": text, "state": "unmatched"})
-                        break
+                        return "uncertain", {"message": "请在 Telegram 中手动完成签到答题", "replies": replies}
                     async with asyncio.timeout(timeout):
-                        clicked = await button.click()
-                        if isinstance(button.button, types.KeyboardButton):
-                            reply = await receive_reply(clicked.id)
+                        reply, text = await click_button(answer, reply, quiz_result)
+                        state = quiz_result(text)
+                        while state == "unmatched":
+                            reply = await receive_reply(reply.id, edited_since=reply)
                             text = reply.raw_text or ""
-                        else:
-                            text = getattr(clicked, "message", None) or ""
-                            if evaluate(text, bot) == "unmatched":
-                                reply = await receive_reply(reply.id, edited_since=reply)
-                                text = reply.raw_text or ""
-                    state = evaluate(text, bot)
-                if state == "unmatched" and text and not bot["success_keywords"] and not reply.buttons:
+                            state = quiz_result(text)
+                elif state == "unmatched" and text and not bot["success_keywords"] and not reply.buttons:
                     state = "success"
                 replies.append({"command": command, "response": text, "state": state})
                 if state != "success":
                     break
             except TimeoutError:
+                if quiz_question is not None:
+                    replies.append({"command": command, "response": quiz_question, "state": "unmatched"})
+                    return "uncertain", {"message": "答题结果待确认，请在 Telegram 中核对", "replies": replies}
                 return "uncertain", {"message": "命令可能已发送，等待 Telegram 回复超时", "replies": replies}
         return replies[-1]["state"], {"replies": replies}
     finally:

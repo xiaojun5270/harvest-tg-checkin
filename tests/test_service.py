@@ -126,7 +126,7 @@ class APITests(unittest.TestCase):
                     self.assertEqual(api.get("/docs", follow_redirects=False).headers["location"], "/")
                     self.assertIn("Swagger UI", api.get("/api-docs").text)
                     version = api.get("/version")
-                    self.assertEqual(version.json(), {"version": "0.2.3", "revision": "c7eaa2c"})
+                    self.assertEqual(version.json(), {"version": "0.2.4", "revision": "c7eaa2c"})
                     self.assertEqual(version.headers["cache-control"], "no-store")
 
     def test_auth_and_queue(self):
@@ -304,6 +304,87 @@ class DiscoveryTests(unittest.IsolatedAsyncioTestCase):
 
 
 class ReplyTests(unittest.IsolatedAsyncioTestCase):
+    async def test_answers_sign_in_quiz_directly_or_after_panel(self):
+        for open_panel in (False, True):
+            with self.subTest(open_panel=open_panel):
+                client = SimpleNamespace()
+                presses = []
+                question = "🧮 签到验证\n\n９ ＋ １ ＝ ？\n\n请选择正确答案，答对后完成签到。"
+
+                async def update(text, buttons=None):
+                    await client.receive(SimpleNamespace(message=SimpleNamespace(
+                        id=2, edit_date=None, raw_text=text, reply_markup=None, buttons=buttons,
+                    )))
+
+                def button(label, action):
+                    async def click():
+                        presses.append(label)
+                        return await action()
+
+                    return SimpleNamespace(
+                        text=label, button=types.KeyboardButtonCallback(label, label.encode()), click=click,
+                    )
+
+                async def confirm():
+                    if open_panel:
+                        return SimpleNamespace(message="回答正确，签到成功")
+                    await update("回答正确")
+                    await update("签到成功")
+
+                async def show_question():
+                    await update(question, [[button(label, confirm) for label in ("0", "3", "1", "10")]])
+
+                async def send_message(*_args, **_kwargs):
+                    if open_panel:
+                        await update("请选择操作", [[button("签到", show_question)]])
+                    else:
+                        await show_question()
+                    return SimpleNamespace(id=1)
+
+                client.add_event_handler = lambda handler, _event: setattr(client, "receive", handler)
+                client.remove_event_handler = lambda _handler: None
+                client.send_message = send_message
+                config = BotInput(username="checkin_bot").model_dump()
+                state, result = await run_commands(client, object(), config, lambda: None)
+
+                self.assertEqual(state, "success")
+                self.assertEqual(presses, ["签到", "10"] if open_panel else ["10"])
+                self.assertIn("签到成功", result["replies"][0]["response"])
+
+    async def test_quiz_does_not_guess_or_resubmit(self):
+        for labels, enabled, expected_clicks in [
+            (["0", "1"], True, 0),
+            (["10", "１０"], True, 0),
+            (["10"], False, 0),
+            (["10"], True, 1),
+        ]:
+            with self.subTest(labels=labels, enabled=enabled):
+                client = SimpleNamespace()
+                click = AsyncMock(side_effect=TimeoutError)
+                question = "签到验证\n9 + 1 = ?\n请选择正确答案"
+
+                async def send_message(*_args, **_kwargs):
+                    await client.receive(SimpleNamespace(message=SimpleNamespace(
+                        id=2, raw_text=question, buttons=[[
+                            SimpleNamespace(
+                                text=label, button=types.KeyboardButtonCallback(label, b"choice"), click=click,
+                            ) for label in labels
+                        ]],
+                    )))
+                    return SimpleNamespace(id=1)
+
+                client.add_event_handler = lambda handler, _event: setattr(client, "receive", handler)
+                client.remove_event_handler = lambda _handler: None
+                client.send_message = AsyncMock(side_effect=send_message)
+                config = BotInput(username="checkin_bot", press_panel=enabled, commands=["/start", "/checkin"]).model_dump()
+                state, result = await run_commands(client, object(), config, lambda: None)
+
+                self.assertEqual(state, "uncertain")
+                self.assertIn("Telegram", result["message"])
+                self.assertEqual(result["replies"][0]["response"], question)
+                self.assertEqual(click.await_count, expected_clicks)
+                client.send_message.assert_awaited_once()
+
     async def test_ready_reply_and_multiple_commands(self):
         sent = []
 
