@@ -8,13 +8,14 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 from zoneinfo import ZoneInfo
 
+import httpx
 from fastapi.testclient import TestClient
 from telethon import errors, types
 
 from tg_checkin.app import create_app, ios_bot
 from tg_checkin.config import Settings, proxy_settings
 from tg_checkin.models import BotInput
-from tg_checkin.service import due
+from tg_checkin.service import Service, due
 from tg_checkin.store import Store
 from tg_checkin.telegram import LoginProblem, LoginRateLimit, Telegram, evaluate, run_commands
 
@@ -91,6 +92,24 @@ class FakeTelegram:
 
 
 class APITests(unittest.TestCase):
+    def test_discovered_avatar_does_not_require_a_saved_bot(self):
+        token = "test-only-token"
+        headers = {"Authorization": f"Bearer {token}"}
+        path = "/api/v1/telegram/bots/201/avatar/7001"
+        with tempfile.TemporaryDirectory() as directory:
+            settings = Settings(token, 1, "0" * 32, Path(directory), ZoneInfo("Asia/Shanghai"))
+            with TestClient(create_app(settings, FakeTelegram)) as api:
+                telegram = api.app.state.service.telegram
+                telegram.discovered_avatar = AsyncMock(side_effect=[b"test jpeg", None])
+                self.assertEqual(api.get(path).status_code, 401)
+                self.assertEqual(api.get("/api/v1/bots", headers=headers).json(), [])
+                image = api.get(path, headers=headers)
+                self.assertEqual(image.status_code, 200)
+                self.assertEqual(image.headers["content-type"], "image/jpeg")
+                self.assertEqual(image.content, b"test jpeg")
+                telegram.discovered_avatar.assert_awaited_once_with(201, 7001)
+                self.assertEqual(api.get(path, headers=headers).status_code, 404)
+
     def test_chinese_panel_and_build_version(self):
         with tempfile.TemporaryDirectory() as directory:
             settings = Settings("test-only-token", 1, "0" * 32, Path(directory), ZoneInfo("Asia/Shanghai"))
@@ -103,10 +122,11 @@ class APITests(unittest.TestCase):
                     self.assertIn("自动识别 Bot", page.text)
                     self.assertEqual(api.get("/panel/panel.js").status_code, 200)
                     self.assertEqual(api.get("/panel/panel.css").status_code, 200)
+                    self.assertEqual(api.get("/panel/logo.png").headers["content-type"], "image/png")
                     self.assertEqual(api.get("/docs", follow_redirects=False).headers["location"], "/")
                     self.assertIn("Swagger UI", api.get("/api-docs").text)
                     version = api.get("/version")
-                    self.assertEqual(version.json(), {"version": "0.2.2", "revision": "c7eaa2c"})
+                    self.assertEqual(version.json(), {"version": "0.2.3", "revision": "c7eaa2c"})
                     self.assertEqual(version.headers["cache-control"], "no-store")
 
     def test_auth_and_queue(self):
@@ -138,6 +158,46 @@ class APITests(unittest.TestCase):
                 })
                 self.assertEqual(invalid.status_code, 422)
                 self.assertNotIn("must-not-be-returned", invalid.text)
+
+
+class NotificationTests(unittest.IsolatedAsyncioTestCase):
+    async def test_successful_checkin_forwards_through_harvest(self):
+        with tempfile.TemporaryDirectory() as directory:
+            settings = Settings(
+                "test-only-token", 1, "0" * 32, Path(directory), ZoneInfo("Asia/Shanghai"),
+                harvest_url="https://harvest.test", harvest_username="test-account", harvest_password="test-password",
+            )
+            store = Store(settings.data_dir / "jobs.sqlite3")
+            try:
+                service = Service(settings, store, FakeTelegram(settings))
+                bot = store.save_bot(BotInput(username="checkin_bot"))
+                job_id = store.enqueue(bot, "manual", service.day())
+                login_attempts = []
+                notification_attempts = []
+
+                def harvest(request):
+                    if request.url.path == "/api/token/pair":
+                        login_attempts.append(request.method)
+                        return httpx.Response(200, json={"data": {"access": f"test-access-{len(login_attempts)}"}})
+                    self.assertEqual(request.url.path, "/api/option/test")
+                    self.assertEqual(request.url.params["push_type"], "wechat_work_push")
+                    self.assertIn("@checkin_bot", request.url.params["title"])
+                    notification_attempts.append(request.headers["authorization"])
+                    if request.headers["authorization"] == "Bearer test-access-1":
+                        return httpx.Response(401)
+                    return httpx.Response(200, json={"code": 0, "succeed": True})
+
+                async_client = httpx.AsyncClient
+                with patch("tg_checkin.service.httpx.AsyncClient", side_effect=lambda **kwargs:
+                           async_client(transport=httpx.MockTransport(harvest), **kwargs)):
+                    await service.execute(store.pending_jobs(1)[0])
+                self.assertEqual(login_attempts, ["POST", "POST"])
+                self.assertEqual(notification_attempts, ["Bearer test-access-1", "Bearer test-access-2"])
+                record = store.get_job(job_id)
+                self.assertEqual(record["state"], "success")
+                self.assertEqual(record["result"]["notification_status"], "sent")
+            finally:
+                store.db.close()
 
 
 class LoginTests(unittest.IsolatedAsyncioTestCase):
@@ -200,7 +260,9 @@ class DiscoveryTests(unittest.IsolatedAsyncioTestCase):
                 ]
                 dialogs.extend([
                     SimpleNamespace(
-                        entity=types.User(id=201, bot=True, username="older_bot"),
+                        entity=types.User(
+                            id=201, bot=True, username="older_bot", photo=types.UserProfilePhoto(7001, 1)
+                        ),
                         name="较早的 Bot",
                     ),
                     SimpleNamespace(
@@ -222,13 +284,23 @@ class DiscoveryTests(unittest.IsolatedAsyncioTestCase):
             "test-only-token", 1, "0" * 32, Path(directory.name), ZoneInfo("Asia/Shanghai")
         ))
         self.addAsyncCleanup(telegram.client.disconnect)
-        telegram.require_client = AsyncMock(return_value=Client())
+        client = Client()
+        client.download_profile_photo = AsyncMock(return_value=b"small photo")
+        telegram.account = {"id": 42}
+        telegram.require_client = AsyncMock(return_value=client)
         bots = await telegram.discover()
 
         self.assertEqual(bots, [
-            {"username": "older_bot", "name": "较早的 Bot", "peer_id": 201},
+            {"username": "older_bot", "name": "较早的 Bot", "peer_id": 201, "avatar_id": 7001},
             {"username": "archived_bot", "name": "归档 Bot", "peer_id": 202},
         ])
+        self.assertIsNone(await telegram.discovered_avatar(202, 7001))
+        self.assertIsNone(await telegram.discovered_avatar(201, 9999))
+        client.download_profile_photo.assert_not_awaited()
+        self.assertEqual(await telegram.discovered_avatar(201, 7001), b"small photo")
+        user, = client.download_profile_photo.await_args.args
+        self.assertEqual(user.id, 201)
+        self.assertEqual(client.download_profile_photo.await_args.kwargs, {"file": bytes, "download_big": False})
 
 
 class ReplyTests(unittest.IsolatedAsyncioTestCase):

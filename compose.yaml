@@ -10,6 +10,8 @@ services:
       - tg_checkin_data:/data
     restart: unless-stopped
     init: true
+    labels:
+      net.unraid.docker.icon: "${TG_ICON_URL:-http://${TG_BIND_HOST:-127.0.0.1}:${TG_PORT:-8787}/panel/logo.png}"
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8787/health', timeout=3).close()"]
       interval: 30s

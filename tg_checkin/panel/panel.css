@@ -18,7 +18,8 @@ main { width: min(52rem, 100% - 2rem); margin: 2.5rem auto; }
   gap: .75rem;
 }
 .page-header, .section-heading, .item-top { justify-content: space-between; }
-.page-header { margin-bottom: 1.25rem; }
+.page-header { margin-bottom: 1.25rem; justify-content: flex-start; }
+.brand-logo { display: block; flex: 0 0 auto; border-radius: .75rem; }
 .version { margin: 0 0 .4rem; color: var(--muted); font-size: .85rem; }
 h1, h2, h3 { margin: 0; }
 h1 { font-size: clamp(1.55rem, 4vw, 2.25rem); }

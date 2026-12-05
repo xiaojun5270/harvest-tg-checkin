@@ -61,6 +61,8 @@ class Telegram:
         self.code_retry_at = 0.0
         self.account: dict | None = None
         self.active_peers: set[int] = set()
+        self.discovered_bots: dict[int, types.User] = {}
+        self.discovery_avatar_slots = asyncio.Semaphore(3)
 
     async def connect(self):
         if not self.client.is_connected():
@@ -73,6 +75,8 @@ class Telegram:
                 user = await asyncio.wait_for(self.client.get_me(), 10)
             except (OSError, TimeoutError, errors.RPCError) as error:
                 raise TelegramUnavailable("暂时无法连接 Telegram，请检查容器网络和代理") from error
+            if (self.account or {}).get("id") != (user.id if user else None):
+                self.discovered_bots.clear()
             self.account = (
                 {"id": user.id, "username": user.username, "first_name": user.first_name} if user else None
             )
@@ -166,6 +170,7 @@ class Telegram:
             return self.finish_login(user)
 
     def finish_login(self, user) -> dict:
+        self.discovered_bots.clear()
         self.account = {"id": user.id, "username": user.username, "first_name": user.first_name}
         self.challenge = None
         return {"state": "authorized", "account": self.account}
@@ -182,7 +187,9 @@ class Telegram:
 
     async def discover(self) -> list[dict]:
         client = await self.require_client()
+        account_id = self.account["id"]
         bots = []
+        discovered = {}
         async with asyncio.timeout(30):
             async for dialog in client.iter_dialogs(limit=None, folder=None):
                 user = dialog.entity
@@ -193,8 +200,28 @@ class Telegram:
                     None,
                 )
                 if username:
-                    bots.append({"username": username, "name": dialog.name or username, "peer_id": user.id})
+                    bot = {"username": username, "name": dialog.name or username, "peer_id": user.id}
+                    if isinstance(user.photo, types.UserProfilePhoto):
+                        bot["avatar_id"] = user.photo.photo_id
+                        discovered[user.id] = user
+                    bots.append(bot)
+        if account_id != (self.account or {}).get("id"):
+            raise TelegramUnavailable("Telegram 登录状态已变更，请重新识别 Bot")
+        self.discovered_bots = discovered
         return bots
+
+    async def discovered_avatar(self, peer_id: int, avatar_id: int) -> bytes | None:
+        async with self.discovery_avatar_slots:
+            user = self.discovered_bots.get(peer_id)
+            if user is None or user.photo.photo_id != avatar_id:
+                return None
+            account_id = self.account["id"]
+            client = await self.require_client()
+            if account_id != (self.account or {}).get("id"):
+                return None
+            async with asyncio.timeout(12):
+                photo = await client.download_profile_photo(user, file=bytes, download_big=False)
+            return photo if account_id == (self.account or {}).get("id") else None
 
     async def avatar(self, username: str) -> bytes | None:
         client = await self.require_client()

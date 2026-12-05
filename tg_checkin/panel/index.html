@@ -5,12 +5,14 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="referrer" content="no-referrer">
   <title>Harvest · TG 签到</title>
+  <link rel="icon" type="image/png" href="/panel/logo.png">
   <link rel="stylesheet" href="/panel/panel.css">
   <script defer src="/panel/panel.js"></script>
 </head>
 <body>
   <main>
     <header class="page-header">
+      <img class="brand-logo" src="/panel/logo.png" width="54" height="54" alt="">
       <div>
         <p id="version" class="version">正在读取版本</p>
         <h1>Harvest TG 签到</h1>
@@ -108,6 +110,15 @@
           </div>
         </form>
         <ul id="bots" class="items"></ul>
+      </section>
+
+      <section>
+        <div class="section-heading">
+          <h2>企业微信通知</h2>
+          <button id="wecom-test" type="button" class="secondary">发送测试</button>
+        </div>
+        <p id="wecom-channel" class="meta"></p>
+        <p id="wecom-message" class="feedback" role="status" aria-live="polite"></p>
       </section>
 
       <section>

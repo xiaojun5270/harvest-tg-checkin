@@ -21,7 +21,7 @@ from .store import Store
 from .telegram import LoginProblem, LoginRateLimit, Telegram, TelegramUnavailable
 
 
-APP_VERSION = "0.2.2"
+APP_VERSION = "0.2.3"
 PANEL_DIR = Path(__file__).with_name("panel")
 
 
@@ -143,6 +143,17 @@ def create_app(settings: Settings | None = None, telegram_factory=Telegram) -> F
     api = APIRouter(prefix="/api/v1", dependencies=[Depends(authorize)])
     Current = Annotated[Service, Depends(service)]
 
+    @api.get("/notifications/wecom")
+    async def wecom_status(current: Current):
+        return {"channel": current.wecom_channel}
+
+    @api.post("/notifications/wecom/test")
+    async def test_wecom(current: Current):
+        status, detail = await current.send_wecom("Harvest TG 签到", "企业微信通知测试")
+        if status != "sent":
+            raise HTTPException(409 if status == "not_configured" else 502, detail)
+        return {"status": status}
+
     @api.get("/telegram/status")
     async def telegram_status(current: Current):
         result = await current.telegram.status()
@@ -171,6 +182,13 @@ def create_app(settings: Settings | None = None, telegram_factory=Telegram) -> F
     @api.get("/telegram/bots")
     async def discover(current: Current):
         return await current.telegram.discover()
+
+    @api.get("/telegram/bots/{peer_id}/avatar/{avatar_id}")
+    async def discovered_avatar(peer_id: int, avatar_id: int, current: Current):
+        photo = await current.telegram.discovered_avatar(peer_id, avatar_id)
+        if not photo:
+            raise HTTPException(404, "Bot 暂无头像")
+        return Response(photo, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=3600"})
 
     @api.get("/bots")
     async def list_bots(current: Current):

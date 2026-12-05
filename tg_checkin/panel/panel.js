@@ -122,6 +122,9 @@ handleForm("access-form", "access-message", async () => {
   setLoginState("checking");
   renderBots(bots);
   refreshJobs().catch(reportJobError);
+  loadWecomChannel().catch((error) => {
+    if (error.name !== "AbortError") message("wecom-message", error.message, true);
+  });
   try {
     const result = await request("/api/v1/telegram/status");
     setLoginState(result.authorized ? "authorized" : "", result.account);
@@ -147,7 +150,7 @@ byId("disconnect").addEventListener("click", () => {
   closeEditor();
   closeDiscovery();
   for (const id of ["phone-form", "code-form", "password-form"]) byId(id).reset();
-  for (const id of ["telegram-message", "bot-message", "job-message"]) message(id);
+  for (const id of ["telegram-message", "bot-message", "job-message", "wecom-channel", "wecom-message"]) message(id);
   byId("token").focus();
 });
 
@@ -322,6 +325,15 @@ async function refreshJobs() {
     const date = new Date(job.created_at).toLocaleString("zh-CN");
     row.append(top, element("p", date + " · " + (job.trigger === "manual" ? "手动" : "定时"), "meta"));
     if (job.result?.message) row.append(element("p", job.result.message, "meta"));
+    const notificationLabels = {
+      pending: "企业微信通知发送中", sent: "企业微信通知已发送",
+      failed: "企业微信通知发送失败", not_configured: "企业微信通知渠道待配置",
+    };
+    const status = job.result?.notification_status || job.result?.notification;
+    if (notificationLabels[status]) {
+      const detail = job.result.notification_detail;
+      row.append(element("p", [notificationLabels[status], detail].filter(Boolean).join(" · "), "meta"));
+    }
     if (job.result?.replies?.length) {
       const details = element("details", "");
       const text = job.result.replies.map((reply) => [reply.command, reply.response].join("\n")).join("\n\n");
@@ -331,11 +343,22 @@ async function refreshJobs() {
     return row;
   });
   byId("jobs").replaceChildren(...(rows.length ? rows : [element("li", "暂无执行记录。", "meta")]));
-  if (jobs.some((job) => job.state === "queued" || job.state === "running")) {
+  if (jobs.some((job) => job.state === "queued" || job.state === "running"
+    || (job.result?.notification_status === "pending" && Date.now() - Date.parse(job.finished_at) < 60000))) {
     refreshTimer = setTimeout(() => refreshJobs().catch(reportJobError), 3500);
   }
 }
 
+async function loadWecomChannel() {
+  const result = await request("/api/v1/notifications/wecom");
+  const labels = { harvest: "通过 Harvest 企业微信渠道转发", webhook: "通过企业微信群机器人发送" };
+  byId("wecom-channel").textContent = labels[result.channel] || "请在部署配置中设置企业微信通知渠道";
+}
+
+byId("wecom-test").addEventListener("click", () => action(byId("wecom-test"), "wecom-message", async () => {
+  await request("/api/v1/notifications/wecom/test", {});
+  message("wecom-message", "企业微信测试通知已发送。");
+}));
 byId("reload").addEventListener("click", () => action(byId("reload"), "job-message", refreshJobs));
 request("/version").then((info) => {
   byId("version").textContent = "版本 " + info.version + " · 构建 " + (info.revision?.slice(0, 12) || "未标记");

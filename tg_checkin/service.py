@@ -27,6 +27,16 @@ class Service:
         self.telegram = telegram
         self.wake = asyncio.Event()
         self.workers: set[asyncio.Task] = set()
+        self.harvest_access = ""
+        self.harvest_login_lock = asyncio.Lock()
+
+    @property
+    def wecom_channel(self) -> str | None:
+        if self.settings.wecom_webhook:
+            return "webhook"
+        if self.settings.harvest_url:
+            return "harvest"
+        return None
 
     def day(self) -> str:
         return datetime.now(self.settings.timezone).date().isoformat()
@@ -102,22 +112,105 @@ class Service:
             logger.error("签到任务 %s 出错，错误类型 %s", job_id, type(error).__name__)
             state = "uncertain" if outbound else "failed"
             result = {"message": "签到任务执行异常"}
+        if state == "success":
+            result["notification_status"] = "pending" if self.wecom_channel else "not_configured"
         self.store.finish(job_id, state, result, self.day())
-        if state == "success" and self.settings.wecom_webhook:
+        if state == "success" and self.wecom_channel:
             await self.notify_success(job, result)
 
     async def notify_success(self, job: dict, result: dict):
         lines = [f"TG Bot 签到成功 @{job['username']}"]
         lines += [reply["response"] for reply in result.get("replies", [])]
-        try:
-            async with httpx.AsyncClient(timeout=8, trust_env=False) as client:
-                response = await client.post(self.settings.wecom_webhook, json={
-                    "msgtype": "text", "text": {"content": "\n".join(lines)[:600]},
-                })
-                response.raise_for_status()
-                if response.json().get("errcode") != 0:
-                    raise ValueError("wecom rejected notification")
-            result["notification"] = "sent"
-        except (httpx.HTTPError, ValueError, AttributeError):
-            result["notification"] = "failed"
+        status, detail = await self.send_wecom(lines[0], "\n".join(lines[1:]) or "签到任务已成功完成")
+        result["notification"] = status
+        result["notification_status"] = status
+        if detail:
+            result["notification_detail"] = detail
+            logger.warning("签到任务 %s 企业微信转发失败：%s", job["id"], detail)
         self.store.set_notification_result(job["id"], result)
+
+    async def send_wecom(self, title: str, content: str) -> tuple[str, str | None]:
+        channel = self.wecom_channel
+        if not channel:
+            return "not_configured", "请配置企业微信通知渠道"
+        try:
+            async with httpx.AsyncClient(timeout=10, trust_env=False) as client:
+                if channel == "webhook":
+                    response = await client.post(self.settings.wecom_webhook, json={
+                        "msgtype": "text", "text": {"content": f"{title}\n{content}"[:600]},
+                    })
+                    response.raise_for_status()
+                    result = response.json()
+                    if not isinstance(result, dict) or result.get("errcode") != 0:
+                        code = result.get("errcode") if isinstance(result, dict) else None
+                        detail = f"企业微信拒绝消息（错误码 {code}）" if type(code) is int else "企业微信响应无效"
+                        return "failed", detail
+                else:
+                    await self.send_via_harvest(client, title, content[:600])
+        except httpx.HTTPStatusError as error:
+            return "failed", f"{'Harvest' if channel == 'harvest' else '企业微信'} 返回 HTTP {error.response.status_code}"
+        except httpx.RequestError:
+            return "failed", f"连接{' Harvest ' if channel == 'harvest' else '企业微信'}失败"
+        except HarvestNotificationError as error:
+            return "failed", str(error)
+        except (ValueError, TypeError):
+            return "failed", "通知接口响应格式无效"
+        return "sent", None
+
+    async def harvest_token(self, client: httpx.AsyncClient, rejected: str | None = None) -> str:
+        async with self.harvest_login_lock:
+            if self.harvest_access and self.harvest_access != rejected:
+                return self.harvest_access
+            response = await client.post(self.settings.harvest_url + "/api/token/pair", json={
+                "username": self.settings.harvest_username,
+                "password": self.settings.harvest_password,
+            })
+            response.raise_for_status()
+            result = response.json()
+            token = harvest_access_token(result)
+            if harvest_rejected(result) or not token:
+                raise HarvestNotificationError("Harvest 登录失败，请检查签到服务配置的 Harvest 账号")
+            self.harvest_access = token
+            return token
+
+    async def send_via_harvest(self, client: httpx.AsyncClient, title: str, content: str):
+        url = self.settings.harvest_url + "/api/option/test"
+        params = {"title": title, "content": content, "push_type": "wechat_work_push"}
+        token = await self.harvest_token(client)
+        for attempt in range(2):
+            response = await client.get(url, params=params, headers={"Authorization": f"Bearer {token}"})
+            if response.status_code == 401 and attempt == 0:
+                token = await self.harvest_token(client, rejected=token)
+                continue
+            response.raise_for_status()
+            result = response.json()
+            if attempt == 0 and isinstance(result, dict) and str(result.get("code")) == "401":
+                token = await self.harvest_token(client, rejected=token)
+                continue
+            if not isinstance(result, dict) or harvest_rejected(result):
+                raise HarvestNotificationError("Harvest 通知接口执行失败，请在 Harvest 检查企业微信渠道")
+            return
+
+
+class HarvestNotificationError(Exception):
+    pass
+
+
+def harvest_rejected(result: object) -> bool:
+    return isinstance(result, dict) and (
+        result.get("succeed") is False or result.get("code") not in (None, 0, "0")
+    )
+
+
+def harvest_access_token(result: object, depth: int = 0) -> str | None:
+    if not isinstance(result, dict) or depth >= 6:
+        return None
+    for key in ("access", "access_token", "accessToken", "token"):
+        token = result.get(key)
+        if isinstance(token, str) and token:
+            return token
+    for key in ("data", "result", "token", "tokens"):
+        token = harvest_access_token(result.get(key), depth + 1)
+        if token:
+            return token
+    return None
