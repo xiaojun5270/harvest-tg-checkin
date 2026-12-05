@@ -8,10 +8,10 @@
 2. 填写 `TG_API_ID`、`TG_API_HASH` 和至少 32 个字符的随机 `TG_SERVICE_TOKEN`。[获取 Telegram 应用凭据](https://my.telegram.org/apps)
 3. 按需设置 `TG_PROXY`（容器可访问的 HTTP CONNECT 或 SOCKS5 地址）、`TG_TIMEZONE`（默认 `Asia/Shanghai`）和 `TG_WECOM_WEBHOOK`。
 
-公开镜像发布后，使用 `docker compose up -d` 启动。从源码部署时，先在 `.env` 中设置 `TG_CHECKIN_IMAGE=harvest-tg-checkin:local`，然后执行下列命令。
+Docker Hub 镜像为 `xiaojun5270/tg-checkin:latest`。镜像发布后，使用 `docker compose up -d` 启动。也可以从源码构建并启动。
 
 ```sh
-docker build -t harvest-tg-checkin:local .
+docker build -t xiaojun5270/tg-checkin:latest .
 docker compose up -d --pull never
 ```
 
@@ -29,4 +29,4 @@ Telegram 会话和签到数据保存在 `tg_checkin_data` 卷。升级时沿用�
 
 ## 维护
 
-推送 `v*` 版本标签后，GitHub Actions 会运行测试并将 `amd64`、`arm64` 镜像发布到 GHCR。
+在 GitHub 仓库的 Actions Secrets 中配置 `DOCKERHUB_USERNAME` 和有推送权限的 `DOCKERHUB_TOKEN`。推送 `v*` 版本标签后，GitHub Actions 会测试并发布 `amd64`、`arm64` 镜像，同时更新版本标签和 `latest`。

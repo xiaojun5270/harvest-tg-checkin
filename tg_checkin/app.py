@@ -78,9 +78,16 @@ def create_app(settings: Settings | None = None, telegram_factory=Telegram) -> F
         if isinstance(error, errors.FloodWaitError):
             return JSONResponse({"detail": "Telegram 请求频率受限"}, 429, {"Retry-After": str(error.seconds)})
         known = {
+            "ApiIdInvalidError": "Telegram 拒绝了应用凭据，请检查 TG_API_ID 和 TG_API_HASH",
+            "AuthRestartError": "Telegram 要求重新开始授权，请重新申请验证码",
             "PhoneCodeInvalidError": "验证码不正确",
             "PhoneCodeExpiredError": "验证码已过期，请重新发送",
             "PhoneNumberInvalidError": "手机号不正确",
+            "PhoneNumberBannedError": "Telegram 已封禁此号码",
+            "PhoneNumberUnoccupiedError": "此手机号需要先在 Telegram 官方客户端注册",
+            "PhoneMigrateError": "Telegram 数据中心切换未完成，请稍后重试",
+            "NetworkMigrateError": "Telegram 数据中心切换未完成，请稍后重试",
+            "UserMigrateError": "Telegram 数据中心切换未完成，请稍后重试",
             "PasswordHashInvalidError": "两步验证密码不正确",
             "SessionRevokedError": "Telegram 会话已失效",
         }
@@ -110,7 +117,10 @@ def create_app(settings: Settings | None = None, telegram_factory=Telegram) -> F
 
     @api.post("/telegram/login/start")
     async def login_start(payload: LoginStart, current: Current):
-        return await current.telegram.login_start(payload.phone)
+        result = await current.telegram.login_start(payload.phone)
+        if result["state"] == "authorized":
+            current.wake.set()
+        return result
 
     @api.post("/telegram/login/code")
     async def login_code(payload: LoginCode, current: Current):

@@ -1,6 +1,6 @@
 services:
   tg-checkin:
-    image: ${TG_CHECKIN_IMAGE:-ghcr.io/xiaojun5270/harvest-tg-checkin:v0.1.0}
+    image: ${TG_CHECKIN_IMAGE:-xiaojun5270/tg-checkin:latest}
     env_file: .env
     environment:
       TG_DATA_DIR: /data

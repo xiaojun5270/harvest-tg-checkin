@@ -5,16 +5,18 @@ import unittest
 from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 from zoneinfo import ZoneInfo
 
 from fastapi.testclient import TestClient
+from telethon import errors, types
 
 from tg_checkin.app import create_app, ios_bot
 from tg_checkin.config import Settings, proxy_settings
 from tg_checkin.models import BotInput
 from tg_checkin.service import due
 from tg_checkin.store import Store
-from tg_checkin.telegram import evaluate, run_commands
+from tg_checkin.telegram import LoginProblem, Telegram, evaluate, run_commands
 
 
 class StoreTests(unittest.TestCase):
@@ -118,6 +120,46 @@ class APITests(unittest.TestCase):
                 })
                 self.assertEqual(invalid.status_code, 422)
                 self.assertNotIn("must-not-be-returned", invalid.text)
+
+
+class LoginTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.telegram = Telegram(Settings(
+            "test-only-token", 1, "0" * 32, Path(directory.name), ZoneInfo("Asia/Shanghai")
+        ))
+        self.client = self.telegram.client
+        self.addAsyncCleanup(self.client.disconnect)
+        self.telegram.connect = AsyncMock()
+        self.client.is_user_authorized = AsyncMock(return_value=False)
+        self.client.session.set_dc(2, "127.0.0.1", 443)
+
+    async def test_login_request_retries_after_dc_migration(self):
+        async def switch_dc(dc):
+            self.client.session.set_dc(dc, "127.0.0.1", 443)
+
+        self.client._switch_dc = AsyncMock(side_effect=switch_dc)
+        migrated = errors.PhoneMigrateError(request=None, capture=3)
+        sent = types.auth.SentCode(type=types.auth.SentCodeTypeApp(length=5), phone_code_hash="mock-hash")
+        self.client._sender.send = AsyncMock(side_effect=[migrated, sent])
+
+        reply = await self.telegram.login_start("+8600000000000")
+
+        self.assertEqual(reply["state"], "code_required")
+        self.assertEqual(self.client._sender.send.await_count, 2)
+        self.client._switch_dc.assert_awaited_once_with(3)
+        self.assertEqual(self.telegram.challenge.code_hash, "mock-hash")
+
+    async def test_login_payment_requirement_is_reported(self):
+        response = types.auth.SentCodePaymentRequired(
+            store_product="test", phone_code_hash="mock-hash", support_email_address="",
+            support_email_subject="", currency="USD", amount=1,
+        )
+        self.client._sender.send = AsyncMock(return_value=response)
+        with self.assertRaisesRegex(LoginProblem, "官方客户端"):
+            await self.telegram.login_start("+8600000000000")
+        self.assertIsNone(self.telegram.challenge)
 
 
 class ReplyTests(unittest.IsolatedAsyncioTestCase):

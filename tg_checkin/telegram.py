@@ -3,7 +3,7 @@ import secrets
 from dataclasses import dataclass
 from time import monotonic
 
-from telethon import TelegramClient, errors, events, types
+from telethon import TelegramClient, errors, events, functions, types
 
 from .config import Settings
 
@@ -35,6 +35,7 @@ class Telegram:
             timeout=12,
             connection_retries=1,
             request_retries=0,
+            raise_last_call_error=True,
             flood_sleep_threshold=0,
         )
         self.lock = asyncio.Lock()
@@ -65,9 +66,43 @@ class Telegram:
                 raise LoginProblem("已有 Telegram 会话")
             if self.challenge and monotonic() < self.challenge.expires - 270:
                 raise LoginProblem("请等待 30 秒再申请新的验证码")
-            sent = await asyncio.wait_for(self.client.send_code_request(phone), 20)
+            async with asyncio.timeout(20):
+                sent = await self.request_login_code(phone)
+                if isinstance(sent, types.auth.SentCodeSuccess):
+                    user = await self.client.get_me()
+                    if user is None:
+                        raise LoginProblem("Telegram 未返回登录账号，请重新申请验证码")
+                    return self.finish_login(user)
+            if isinstance(sent, types.auth.SentCodePaymentRequired):
+                raise LoginProblem("Telegram 对此号码要求在官方客户端完成额外验证")
+            if not isinstance(sent, types.auth.SentCode) or not sent.phone_code_hash:
+                raise LoginProblem("Telegram 未创建验证码，请稍后再试")
+            if isinstance(sent.type, types.auth.SentCodeTypeSetUpEmailRequired):
+                raise LoginProblem("Telegram 要求先设置登录邮箱，请在官方客户端完成")
             self.challenge = LoginChallenge(secrets.token_urlsafe(24), phone, sent.phone_code_hash, monotonic() + 300)
             return {"state": "code_required", "challenge": self.challenge.id}
+
+    async def request_login_code(self, phone: str):
+        number = phone.removeprefix("+")
+        send = functions.auth.SendCodeRequest(number, self.client.api_id, self.client.api_hash, types.CodeSettings())
+        challenge = self.challenge
+        if challenge and challenge.phone == phone and not challenge.needs_password and challenge.expires > monotonic():
+            try:
+                resend = functions.auth.ResendCodeRequest(number, challenge.code_hash)
+                return await self.send_auth_request(resend)
+            except errors.PhoneCodeExpiredError:
+                pass
+        return await self.send_auth_request(send)
+
+    async def send_auth_request(self, request):
+        initial_dc = self.client.session.dc_id
+        try:
+            return await self.client(request)
+        except (errors.PhoneMigrateError, errors.NetworkMigrateError, errors.UserMigrateError) as error:
+            # Telethon already switched the session to the requested DC before raising.
+            if error.new_dc == initial_dc or self.client.session.dc_id != error.new_dc:
+                raise
+            return await self.client(request)
 
     def check_challenge(self, identifier: str, password: bool) -> LoginChallenge:
         current = self.challenge
